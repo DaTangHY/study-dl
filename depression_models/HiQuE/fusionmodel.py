@@ -93,6 +93,57 @@ class CrossTransformerBlock(nn.Module):
         return self.layernorm3(out + ffn_output)
 
 
+# --- 单模态模型 (Unimodal Models) ---
+
+class UnimodalModel(nn.Module):
+    """
+    通用单模态模型类，对应原代码中 audio_model, visual_model, text_model 的逻辑。
+    """
+
+    def __init__(self, input_dim, max_seq_len, embed_dim=8, num_heads=1, ff_dim=8, dropout=0.5):
+        super().__init__()
+        # 1. Embedding 层 (使用已有的 Feature + Position Embedding)
+        self.embedding = nn.Sequential(
+            FeatureEmbedding(input_dim, embed_dim),
+            PositionEmbedding(max_seq_len, embed_dim)
+        )
+
+        # 2. Transformer Block
+        self.transformer = TransformerBlock(embed_dim, num_heads, ff_dim)
+
+        # 3. 分类器
+        # 原代码中使用 GlobalAveragePooling1D 对应 PyTorch 的 .mean(dim=1)
+        self.classifier = nn.Sequential(
+            nn.Dropout(dropout),
+            nn.Linear(embed_dim, 2)
+        )
+
+    def forward(self, x):
+        x = self.embedding(x)
+        x, _ = self.transformer(x)
+        # Global Average Pooling 1D
+        x = x.mean(dim=1)
+        logits = self.classifier(x)
+        return logits
+
+
+# --- 封装函数 (保持原有接口风格) ---
+
+def audio_model(MAX_SEQ_LEN, lr=2e-4, dropout=0.5):
+    """音频单模态模型 (输入维度: 88)"""
+    return UnimodalModel(input_dim=88, max_seq_len=MAX_SEQ_LEN, embed_dim=8, dropout=dropout)
+
+
+def visual_model(MAX_SEQ_LEN, lr=2e-4, dropout=0.5):
+    """视觉单模态模型 (输入维度: 272)"""
+    return UnimodalModel(input_dim=272, max_seq_len=MAX_SEQ_LEN, embed_dim=8, dropout=dropout)
+
+
+def text_model(MAX_SEQ_LEN, lr=2e-4, dropout=0.5):
+    """文本单模态模型 (输入维度: 768)"""
+    return UnimodalModel(input_dim=768, max_seq_len=MAX_SEQ_LEN, embed_dim=8, dropout=dropout)
+
+
 # --- 核心模型 (HIQUE) ---
 
 class HIQUEMoldel(nn.Module):
@@ -141,7 +192,7 @@ class HIQUEMoldel(nn.Module):
         x = torch.cat([x_av, x_at, x_vt], dim=1)
         x = self.dropout(x)
         logits = self.classifier(x)
-        return F.softmax(logits, dim=1)
+        return logits
 
 
 # --- 辅助函数 ---
