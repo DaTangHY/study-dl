@@ -13,7 +13,7 @@ from sklearn.metrics import classification_report, confusion_matrix, recall_scor
 import seaborn as sns
 
 # 导入上一环节生成的 PyTorch 模型类
-from fusionmodel_gemini import HIQUEMoldel
+from fusionmodel import HIQUEMoldel, audio_model, text_model, visual_model
 
 # 配置常量
 MAX_SEQ_LEN = 85
@@ -30,7 +30,7 @@ def set_global_determinism(seed):
     torch.backends.cudnn.benchmark = False
 
 
-def get_features(daic_df):
+def get_features(daic_df, is_train):
     """
     保持与原代码逻辑一致的数据加载过程
     """
@@ -54,7 +54,7 @@ def get_features(daic_df):
                 a_feat.append(df.iloc[0].values)
             else:
                 a_feat.append(np.zeros(88))
-        audio_features_list.append(a_feat)
+        a_feat = np.array(a_feat, dtype=np.float32)
 
         # Text
         t_feat = []
@@ -64,7 +64,7 @@ def get_features(daic_df):
                 t_feat.append(np.load(path))
             else:
                 t_feat.append(np.zeros(768))
-        text_features_list.append(t_feat)
+        t_feat = np.array(t_feat, dtype=np.float32)
 
         # Video
         v_feat = []
@@ -74,12 +74,44 @@ def get_features(daic_df):
                 v_feat.append(np.load(path))
             else:
                 v_feat.append(np.zeros(272))
-        visual_features_list.append(v_feat)
+        v_feat = np.array(v_feat, dtype=np.float32)
 
-        # Labels (PyTorch CrossEntropy 通常使用 Class Index 而非 One-hot)
-        y_depression.append(binary)
-        y_score.append(score)
-        y_gender.append(gender)
+        # ====================== 【论文核心：抑郁样本扩增3倍】 ======================
+        if is_train and binary == 1:
+            # 原始样本
+            audio_features_list.append(a_feat)
+            visual_features_list.append(v_feat)
+            text_features_list.append(t_feat)
+            y_depression.append(binary)
+            y_score.append(score)
+            y_gender.append(gender)
+
+            # 生成第1个增强样本
+            a1, v1, t1 = augment_depression_sample(a_feat, v_feat, t_feat)
+            audio_features_list.append(a1)
+            visual_features_list.append(v1)
+            text_features_list.append(t1)
+            y_depression.append(1)
+            y_score.append(score)
+            y_gender.append(gender)
+
+            # 生成第2个增强样本
+            a2, v2, t2 = augment_depression_sample(a_feat, v_feat, t_feat)
+            audio_features_list.append(a2)
+            visual_features_list.append(v2)
+            text_features_list.append(t2)
+            y_depression.append(1)
+            y_score.append(score)
+            y_gender.append(gender)
+
+        else:
+            # 非抑郁 / 测试集 → 不扩增
+            audio_features_list.append(a_feat)
+            visual_features_list.append(v_feat)
+            text_features_list.append(t_feat)
+            y_depression.append(binary)
+            y_score.append(score)
+            y_gender.append(gender)
 
     return (np.array(audio_features_list, dtype=np.float32),
             np.array(visual_features_list, dtype=np.float32),
@@ -87,6 +119,21 @@ def get_features(daic_df):
             np.array(y_depression, dtype=np.int64),
             np.array(y_score),
             np.array(y_gender))
+
+
+# 严格按照论文：85个QA中随机掩码10个，生成新样本
+def augment_depression_sample(audio, visual, text, mask_num=10):
+    mask_idx = np.random.choice(85, mask_num, replace=False)
+    # 三个模态同时掩码
+    audio_aug = audio.copy()
+    visual_aug = visual.copy()
+    text_aug = text.copy()
+
+    audio_aug[mask_idx] = 0.0
+    visual_aug[mask_idx] = 0.0
+    text_aug[mask_idx] = 0.0
+
+    return audio_aug, visual_aug, text_aug
 
 
 def class_report_save(y_pred, y_true, name):
@@ -126,17 +173,18 @@ def main(options):
     val_df = pd.read_csv("./labels/dev_split.csv")
     test_df = pd.read_csv("./labels/test_split.csv")
 
-    def create_loader(df):
-        a, v, t, y, _, _ = get_features(df)
+    def create_loader(df, is_train):
+        a, v, t, y, _, _ = get_features(df, is_train)
         dataset = TensorDataset(torch.from_numpy(a), torch.from_numpy(v), torch.from_numpy(t), torch.from_numpy(y))
         return DataLoader(dataset, batch_size=options.batch_size, shuffle=True), (a, v, t, y)
 
-    train_loader, _ = create_loader(train_df)
-    val_loader, _ = create_loader(val_df)
-    test_loader, test_raw = create_loader(test_df)
+    train_loader, _ = create_loader(train_df, True)
+    val_loader, _ = create_loader(val_df, False)
+    test_loader, test_raw = create_loader(test_df, False)
 
     # 2. 初始化模型
-    model = HIQUEMoldel(MAX_SEQ_LEN, dropout=options.dropout).to(device)
+    model = HIQUEMoldel(MAX_SEQ_LEN, dropout=options.dropout)
+    model.to(device)
     optimizer = optim.Adam(model.parameters(), lr=options.lr)
     criterion = nn.CrossEntropyLoss()
 
