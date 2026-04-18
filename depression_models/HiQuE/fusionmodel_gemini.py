@@ -1,0 +1,154 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import math
+
+
+# --- 基础组件 ---
+
+class FeatureEmbedding(nn.Module):
+    """
+    对应原代码中的 Conv1D 嵌入层。
+    注意：Keras 的 'same' padding 在 PyTorch 中需要手动计算或使用 padding=kernel_size//2
+    """
+
+    def __init__(self, input_dim, num_hid):
+        super().__init__()
+        self.conv1 = nn.Conv1d(input_dim, num_hid, kernel_size=2, stride=1, padding=1)  # approx same
+        self.conv2 = nn.Conv1d(num_hid, num_hid, kernel_size=3, stride=1, padding=1)
+
+    def forward(self, x):
+        # x shape: (batch, seq_len, feat_dim) -> 转为 (batch, feat_dim, seq_len) 给 Conv1d
+        x = x.transpose(1, 2)
+        x = F.relu(self.conv1(x))
+        x = x[:, :, :-1]  # 修正由于 kernel_size=2 产生的 padding 偏移
+        x = F.relu(self.conv2(x))
+        return x.transpose(1, 2)  # 返回 (batch, seq_len, num_hid)
+
+
+class PositionEmbedding(nn.Module):
+    def __init__(self, maxlen, embed_dim):
+        super().__init__()
+        self.pos_emb = nn.Embedding(maxlen, embed_dim)
+        self.register_buffer("positions", torch.arange(maxlen))
+
+    def forward(self, x):
+        # x shape: (batch, seq_len, embed_dim)
+        pos = self.pos_emb(self.positions)
+        return x + pos
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, embed_dim, num_heads, ff_dim, rate=0.1):
+        super().__init__()
+        self.att = nn.MultiheadAttention(embed_dim, num_heads, batch_first=True)
+        self.ffn = nn.Sequential(
+            nn.Linear(embed_dim, ff_dim),
+            nn.GELU(),
+            nn.Linear(ff_dim, embed_dim)
+        )
+        self.layernorm1 = nn.LayerNormalization(embed_dim)
+        self.layernorm2 = nn.LayerNormalization(embed_dim)
+        self.dropout = nn.Dropout(rate)
+
+    def forward(self, x):
+        # Self-attention
+        attn_output, attn_scores = self.att(x, x, x)
+        out1 = self.layernorm1(x + attn_output)
+        # FFN
+        ffn_output = self.ffn(out1)
+        return self.layernorm2(out1 + ffn_output), attn_scores
+
+
+class CrossTransformerBlock(nn.Module):
+    def __init__(self, embed_dim, num_heads, ff_dim, rate=0.1):
+        super().__init__()
+        self.att1 = nn.MultiheadAttention(embed_dim, num_heads, batch_first=True)
+        self.att2 = nn.MultiheadAttention(embed_dim, num_heads, batch_first=True)
+        # 融合后的维度是 embed_dim * 2 (因为 concat)
+        self.att_fusion = nn.MultiheadAttention(embed_dim * 2, num_heads, batch_first=True)
+        self.ffn = nn.Sequential(
+            nn.Linear(embed_dim * 2, ff_dim * 2),
+            nn.GELU(),
+            nn.Linear(ff_dim * 2, embed_dim * 2)
+        )
+        self.layernorm1 = nn.LayerNormalization(embed_dim)
+        self.layernorm2 = nn.LayerNormalization(embed_dim * 2)
+        self.layernorm3 = nn.LayerNormalization(embed_dim * 2)
+
+    def forward(self, inputs1, inputs2):
+        # Cross Attention 1 (Q=in1, K=V=in2)
+        m1, _ = self.att1(inputs1, inputs2, inputs2)
+        m1 = self.layernorm1(inputs1 + m1)
+
+        # Cross Attention 2 (Q=in2, K=V=in1)
+        m2, _ = self.att2(inputs2, inputs1, inputs1)
+        m2 = self.layernorm1(inputs2 + m2)
+
+        # Fusion
+        attn_output = torch.cat([m1, m2], dim=2)
+        out, _ = self.att_fusion(attn_output, attn_output, attn_output)
+        out = self.layernorm2(out + attn_output)
+
+        ffn_output = self.ffn(out)
+        return self.layernorm3(out + ffn_output)
+
+
+# --- 核心模型 (HIQUE) ---
+
+class HIQUEMoldel(nn.Module):
+    """
+    对应原代码中的 hique 函数逻辑
+    """
+
+    def __init__(self, max_seq_len, dropout=0.5):
+        super().__init__()
+        # Embeddings
+        self.audio_emb = nn.Sequential(FeatureEmbedding(88, 4), PositionEmbedding(max_seq_len, 4))
+        self.video_emb = nn.Sequential(FeatureEmbedding(272, 4), PositionEmbedding(max_seq_len, 4))
+        self.text_emb = nn.Sequential(FeatureEmbedding(768, 4), PositionEmbedding(max_seq_len, 4))
+
+        # Transformer Blocks (2 layers each)
+        self.audio_trans = nn.ModuleList([TransformerBlock(4, 1, 4) for _ in range(2)])
+        self.video_trans = nn.ModuleList([TransformerBlock(4, 1, 4) for _ in range(2)])
+        self.text_trans = nn.ModuleList([TransformerBlock(4, 1, 4) for _ in range(2)])
+
+        # Cross Transformers
+        self.cross_av = CrossTransformerBlock(4, 1, 4)
+        self.cross_at = CrossTransformerBlock(4, 1, 4)
+        self.cross_vt = CrossTransformerBlock(4, 1, 4)
+
+        self.dropout = nn.Dropout(dropout)
+        # concat(av, at, vt) -> 8+8+8 = 24 dims
+        self.classifier = nn.Linear(24, 2)
+
+    def forward(self, audio, video, text):
+        # 1. Embedding
+        a = self.audio_emb(audio)
+        v = self.video_emb(video)
+        t = self.text_emb(text)
+
+        # 2. Sequential Transformers
+        for block in self.audio_trans: a, _ = block(a)
+        for block in self.video_trans: v, _ = block(v)
+        for block in self.text_trans:  t, _ = block(t)
+
+        # 3. Cross Attention Fusion
+        x_av = self.cross_av(a, v).mean(dim=1)  # GlobalAveragePooling1D
+        x_at = self.cross_at(a, t).mean(dim=1)
+        x_vt = self.cross_vt(v, t).mean(dim=1)
+
+        # 4. Final Output
+        x = torch.cat([x_av, x_at, x_vt], dim=1)
+        x = self.dropout(x)
+        logits = self.classifier(x)
+        return F.softmax(logits, dim=1)
+
+
+# --- 辅助函数 ---
+
+def get_hique_model(max_seq_len, lr=2e-4, dropout=0.5):
+    model = HIQUEMoldel(max_seq_len, dropout)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    criterion = nn.CrossEntropyLoss()  # PyTorch 的 CrossEntropyLoss 对应 CategoricalCrossentropy
+    return model, optimizer, criterion
