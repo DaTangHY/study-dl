@@ -232,6 +232,11 @@ def main(options):
             os.makedirs("./model", exist_ok=True)
             torch.save(model.state_dict(), f"./model/{exp_name}.pt")
 
+        # 简单的早停机制
+        val_acc = val_acc / len(val_loader)
+        if val_acc > 0.8:
+            break
+
     # 4. 测试与评估
     model.load_state_dict(torch.load(f"./model/{exp_name}.pt"))
     model.eval()
@@ -259,7 +264,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu", type=str, default="0")
     parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument("--name", type=str, default="hique_pt")
     parser.add_argument("--dropout", type=float, default=0.5)
