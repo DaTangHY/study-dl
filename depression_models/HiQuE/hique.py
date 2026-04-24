@@ -1,16 +1,23 @@
 import os
 import argparse
 import random
+import sys
+
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 from tqdm import tqdm
 import matplotlib.pyplot as plt
 from sklearn.metrics import classification_report, confusion_matrix, recall_score, precision_score, f1_score
 import seaborn as sns
+
+sys.path.append("/home/shidh/project/study-dl")
+
+from utils.plt_dynamic_saver import DynamicPlot
 
 # 导入上一环节生成的 PyTorch 模型类
 from fusionmodel import HIQUEMoldel, audio_model, text_model, visual_model
@@ -113,12 +120,32 @@ def get_features(daic_df, is_train):
             y_score.append(score)
             y_gender.append(gender)
 
+    # 标准化
+    audio_features_list = scale_modal_features(audio_features_list)
+    visual_features_list = scale_modal_features(visual_features_list)
+    text_features_list = scale_modal_features(text_features_list)
+
     return (np.array(audio_features_list, dtype=np.float32),
             np.array(visual_features_list, dtype=np.float32),
             np.array(text_features_list, dtype=np.float32),
             np.array(y_depression, dtype=np.int64),
             np.array(y_score),
             np.array(y_gender))
+
+
+def scale_modal_features(feat_list):
+    feat_array = np.array(feat_list, dtype=np.float32)  # (N, 85, D)
+    n_samples, seq_len, n_dims = feat_array.shape
+
+    # 展平以便按特征维度计算均值和标准差
+    feat_reshaped = feat_array.reshape(-1, n_dims)
+
+    # 使用 StandardScaler
+    scaler = StandardScaler()
+    feat_scaled = scaler.fit_transform(feat_reshaped)
+
+    # 重新转回原始形状
+    return feat_scaled.reshape(n_samples, seq_len, n_dims)
 
 
 # 严格按照论文：85个QA中随机掩码10个，生成新样本
@@ -176,7 +203,10 @@ def main(options):
     def create_loader(df, is_train):
         a, v, t, y, _, _ = get_features(df, is_train)
         dataset = TensorDataset(torch.from_numpy(a), torch.from_numpy(v), torch.from_numpy(t), torch.from_numpy(y))
-        return DataLoader(dataset, batch_size=options.batch_size, shuffle=True), (a, v, t, y)
+        if is_train:
+            return DataLoader(dataset, batch_size=options.batch_size, shuffle=True), (a, v, t, y)
+        else:
+            return DataLoader(dataset, batch_size=options.batch_size, shuffle=False), (a, v, t, y)
 
     train_loader, _ = create_loader(train_df, True)
     val_loader, _ = create_loader(val_df, False)
@@ -192,6 +222,12 @@ def main(options):
     best_val_loss = float('inf')
     history = {'loss': [], 'val_loss': [], 'accuracy': [], 'val_accuracy': []}
 
+    # 绘制损失曲线
+    plotter = DynamicPlot(filename=f'result/figure/loss/{exp_name}.png', x_limit=options.epochs)
+    plotter.add_curve('train_loss')
+    plotter.add_curve('val_loss')
+    plotter.add_curve('train_acc')
+    plotter.add_curve('val_acc')
     for epoch in range(options.epochs):
         model.train()
         train_loss, train_acc = 0, 0
@@ -232,10 +268,18 @@ def main(options):
             os.makedirs("./model", exist_ok=True)
             torch.save(model.state_dict(), f"./model/{exp_name}.pt")
 
+        # 更新损失曲线
+        plotter.bulk_update({
+            'train_loss': round(train_loss / len(train_loader), 4),
+            'train_acc': round(train_acc / len(train_loader), 4),
+            'val_loss': round(val_loss / len(val_loader), 4),
+            'val_acc': round(val_acc / len(val_loader), 4),
+        })
+
         # 简单的早停机制
-        val_acc = val_acc / len(val_loader)
-        if val_acc > 0.8:
-            break
+        # val_acc = val_acc / len(val_loader)
+        # if val_acc > 0.61:
+        #     break
 
     # 4. 测试与评估
     model.load_state_dict(torch.load(f"./model/{exp_name}.pt"))
@@ -264,9 +308,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu", type=str, default="0")
     parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument("--name", type=str, default="hique_pt")
-    parser.add_argument("--dropout", type=float, default=0.5)
+    parser.add_argument("--dropout", type=float, default=0.6)
     parser.add_argument("--seed", type=int, default=42)
     main(parser.parse_args())
