@@ -215,7 +215,18 @@ def main(options):
     # 2. 初始化模型
     model = HIQUEMoldel(MAX_SEQ_LEN, dropout=options.dropout)
     model.to(device)
-    optimizer = optim.Adam(model.parameters(), lr=options.lr)
+    no_decay = ["bias", "LayerNorm.weight"]
+    optimizer_grouped_parameters = [
+        {
+            "params": [p for n, p in model.named_parameters() if not any(nd in n for nd in no_decay)],
+            "weight_decay": 0.01,  # 建议设置在 1e-2 到 1e-4 之间
+        },
+        {
+            "params": [p for n, p in model.named_parameters() if any(nd in n for nd in no_decay)],
+            "weight_decay": 0.0,
+        },
+    ]
+    optimizer = optim.AdamW(optimizer_grouped_parameters, lr=options.lr)
     criterion = nn.CrossEntropyLoss()
 
     # 3. 训练循环
@@ -228,9 +239,13 @@ def main(options):
     plotter.add_curve('val_loss')
     plotter.add_curve('train_acc')
     plotter.add_curve('val_acc')
+    plotter.add_curve('train_f1')
+    plotter.add_curve('val_f1')
     for epoch in range(options.epochs):
         model.train()
         train_loss, train_acc = 0, 0
+        train_y_true = []
+        train_y_pred = []
         for a, v, t, y in tqdm(train_loader, desc=f"Epoch {epoch + 1}/{options.epochs}"):
             a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
 
@@ -243,11 +258,20 @@ def main(options):
             train_loss += loss.item()
             train_acc += (outputs.argmax(1) == y).type(torch.float).mean().item()
 
-        print(f"Train Loss: {train_loss / len(train_loader):.4f}, Train Acc: {train_acc / len(train_loader):.4f}")
+            y_pred = outputs.argmax(dim=1)
+            train_y_true.extend(y.cpu().numpy())
+            train_y_pred.extend(y_pred.cpu().numpy())
+
+        train_weighted_f1 = f1_score(train_y_true, train_y_pred, average='weighted')
+        print(f"Train Loss: {train_loss / len(train_loader):.4f}, "
+              f"Train Acc: {train_acc / len(train_loader):.4f}, "
+              f"Train Weighted F1: {train_weighted_f1:.4f}")
 
         # 验证步
         model.eval()
         val_loss, val_acc = 0, 0
+        val_y_true = []
+        val_y_pred = []
         with torch.no_grad():
             for a, v, t, y in val_loader:
                 a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
@@ -255,12 +279,19 @@ def main(options):
                 val_loss += criterion(outputs, y).item()
                 val_acc += (outputs.argmax(1) == y).type(torch.float).mean().item()
 
+                y_pred = outputs.argmax(dim=1)
+                val_y_true.extend(y.cpu().numpy())
+                val_y_pred.extend(y_pred.cpu().numpy())
+
         # 记录 History
         history['loss'].append(train_loss / len(train_loader))
         history['val_loss'].append(val_loss / len(val_loader))
         history['val_accuracy'].append(val_acc / len(val_loader))
 
-        print(f"Val Loss: {val_loss / len(val_loader):.4f}, Val Acc: {val_acc / len(val_loader):.4f}")
+        val_weighted_f1 = f1_score(val_y_true, val_y_pred, average='weighted')
+        print(f"Val Loss: {val_loss / len(val_loader):.4f},"
+              f" Val Acc: {val_acc / len(val_loader):.4f}, "
+              f"Val Weighted F1: {val_weighted_f1:.4f}")
 
         # 保存最佳模型
         if val_loss < best_val_loss:
@@ -274,11 +305,13 @@ def main(options):
             'train_acc': round(train_acc / len(train_loader), 4),
             'val_loss': round(val_loss / len(val_loader), 4),
             'val_acc': round(val_acc / len(val_loader), 4),
+            'train_f1': round(train_weighted_f1, 4),
+            'val_f1': round(val_weighted_f1, 4),
         })
 
         # 简单的早停机制
         # val_acc = val_acc / len(val_loader)
-        # if val_acc > 0.61:
+        # if val_acc > 0.72:
         #     break
 
     # 4. 测试与评估
@@ -299,6 +332,8 @@ def main(options):
     pd.DataFrame(y_pred).to_csv(f"./result/softmax/y_pred_argmax.csv", index=False)
 
     # zero_division=0 表示如果分母为0，则结果设为0（不再报错）
+    test_weighted_f1 = f1_score(y_true, y_pred, average='weighted')
+    print(f"Test Weighted F1: {test_weighted_f1:.4f}")
     print(classification_report(y_true, y_pred, zero_division=0))
     draw_confusion_matrix(y_true, y_pred, f"./result/figure/cm/{exp_name}_cm.png", "A+V+T", ["Normal", "Depression"])
     class_report_save(y_pred, y_true, exp_name)
@@ -308,7 +343,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gpu", type=str, default="0")
     parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--epochs", type=int, default=300)
+    parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--batch_size", type=int, default=8)
     parser.add_argument("--name", type=str, default="hique_pt")
     parser.add_argument("--dropout", type=float, default=0.6)
