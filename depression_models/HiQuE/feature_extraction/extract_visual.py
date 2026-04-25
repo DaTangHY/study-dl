@@ -17,10 +17,10 @@ def return_standardized_vectors(data):
 
 
 def visual_feature(id):
-    os.makedirs(f"./feature_extraction/video/{id}", exist_ok=True)
+    os.makedirs(f"./whisper/feature_extraction/video/{id}", exist_ok=True)
 
-    df = pd.read_csv(f"./data/embed_text/{id}_P.csv")
-    v = pd.read_csv(f"./data/{id}_P/features/{id}_vgg16.csv")
+    df = pd.read_csv(f"./whisper/data/embed_text/{id}_P.csv")
+    v = pd.read_csv(f"./whisper/data/{id}_P/features/{id}_vgg16.csv")
     v.dropna(inplace=True)
 
     for i, row in df.iterrows():
@@ -31,12 +31,15 @@ def visual_feature(id):
         v_df = v[(v["timeStamp"] >= 1) & (v["timeStamp"] <= 4)].iloc[:, 2:].mean(axis=0).values
         v_df = return_standardized_vectors(v_df)
 
-        np.save(f"./feature_extraction/video/{id}/{q_id}_v.npy", v_df)
+        np.save(f"./whisper/feature_extraction/video/{id}/{q_id}_v.npy", v_df)
 
 
 if __name__ == "__main__":
 
-    data_list = sorted(glob("./data/embed_text/*"), key=lambda x: int(x.split("/")[-1].split("_")[0]))
+    os.chdir("../")
+    print('工作目录: ', os.getcwd())
+
+    data_list = sorted(glob("./whisper/data/embed_text/*"), key=lambda x: int(x.split("/")[-1].split("_")[0]))
     for i in tqdm(data_list):
         id = i.split("/")[-1].split("_")[0]
         visual_feature(id)

@@ -3,38 +3,61 @@ from glob import glob
 from sklearn.preprocessing import StandardScaler
 import numpy as np
 from tqdm import tqdm
-from transformers import BertTokenizer, TFBertModel
+from transformers import BertTokenizer, BertModel
 import os
+import torch
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print("设备: ", device)
+
+os.chdir("../")
+print('工作目录: ', os.getcwd())
 
 
 def main():
-    tokenizer = BertTokenizer.from_pretrained('bert-base-uncased')
-    model = TFBertModel.from_pretrained("bert-base-uncased")
+    model_name = '/home/shidh/.cache/huggingface/hub/models--google-bert--bert-base-uncased/snapshots/86b5e0934494bd15c9632b12f734a8a67f723594'
+    tokenizer = BertTokenizer.from_pretrained(model_name)
+    model = BertModel.from_pretrained(model_name)
+    model.to(device)
 
     print("BERT Model Loaded.")
 
-    data_list = sorted(glob("./data/embed_text/*"), key=lambda x: int(x.split("/")[-1].split("_")[0]))
+    data_list = sorted(glob("./whisper/data/embed_text/*"), key=lambda x: int(x.split("/")[-1].split("_")[0]))
     for i in tqdm(data_list):
         id = i.split("/")[-1].split("_")[0]
         print(id)
-        os.makedirs(f"./feature_extraction/text/{id}", exist_ok=True)
-        try:
+        os.makedirs(f"./whisper/feature_extraction/text/{id}", exist_ok=True)
+        # try:
 
-            df = pd.read_csv(f"./data/embed_text/{id}_P.csv")
+        df = pd.read_csv(f"./whisper/data/embed_text/{id}_P.csv")
 
-            for i, row in df.iterrows():
-                q_id = int(row["topic_idx"])
-                answer = df.iloc[i + 1]["text"]
-                encoded_input = tokenizer(answer, return_tensors='tf')
-                cls_token = model(encoded_input)[1].numpy().ravel()
-                np.save(f"./feature_extraction/text/{id}/{q_id}_bert.npy", cls_token)
+        for i, row in df.iterrows():
+            q_id = int(row["topic_idx"])
+            # TODO 应该提取被试说话的特征
+            # 如果第一行是Participant的发言，那么跳过
+            if (i == 0) & (row["speaker"] == "Participant"):
+                continue
+            # 跳过对Ellie说话特征的提取
+            if q_id == 0:
+                continue
+            # 如果到最后一行则跳过
+            if i == df.shape[0] - 1:
+                continue
 
+            answer = df.iloc[i + 1]["text"]
+            encoded_input = tokenizer(answer, return_tensors='pt', truncation=True)
+            # 将输入数据移动到 GPU
+            encoded_input = {k: v.to(device) for k, v in encoded_input.items()}
+            with torch.no_grad():
+                outputs = model(**encoded_input)
+                cls_token = outputs.pooler_output.cpu().numpy().ravel()
+                np.save(f"./whisper/feature_extraction/text/{id}/{q_id}_bert.npy", cls_token)
 
-        except:
-            np.save(f"./feature_extraction/text/{id}/{q_id}_bert.npy", np.zeros(768))
+        # except Exception as e:
+        #     print(f"处理{id}_P.csv时发生异常", e)
+        #     np.save(f"./whisper/feature_extraction/text/{id}/{q_id}_bert.npy", np.zeros(768))
 
 
 if __name__ == '__main__':

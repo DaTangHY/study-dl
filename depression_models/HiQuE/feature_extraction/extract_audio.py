@@ -3,7 +3,7 @@ import time
 from glob import glob
 import numpy as np
 import pandas as pd
-import audb
+# import audb
 import audiofile
 import opensmile
 from tqdm import tqdm
@@ -13,6 +13,8 @@ smile = opensmile.Smile(
     feature_level=opensmile.FeatureLevel.Functionals,
 )
 
+os.chdir("../")
+print('工作目录: ', os.getcwd())
 data = sorted(glob("./whisper/data/wav/*"))
 
 for file in tqdm(data):
