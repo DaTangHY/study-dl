@@ -26,25 +26,29 @@ class FeatureEmbedding(nn.Module):
 
 
 class PositionEmbedding(nn.Module):
-    def __init__(self, maxlen, embed_dim):
+    def __init__(self, maxlen, embed_dim, rate=0.2):
         super().__init__()
         self.pos_emb = nn.Embedding(maxlen, embed_dim)
         self.register_buffer("positions", torch.arange(maxlen))
+        self.dropout = nn.Dropout(rate)
 
     def forward(self, x):
         # x shape: (batch, seq_len, embed_dim)
         pos = self.pos_emb(self.positions)
-        return x + pos
+        x = x + pos
+        return self.dropout(x + pos)
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, embed_dim, num_heads, ff_dim, rate=0.1):
+    def __init__(self, embed_dim, num_heads, ff_dim, rate=0.6):
         super().__init__()
         self.att = nn.MultiheadAttention(embed_dim, num_heads, batch_first=True)
         self.ffn = nn.Sequential(
             nn.Linear(embed_dim, ff_dim),
             nn.GELU(),
-            nn.Linear(ff_dim, embed_dim)
+            nn.Dropout(rate),
+            nn.Linear(ff_dim, embed_dim),
+            nn.Dropout(rate)
         )
         self.layernorm1 = nn.LayerNorm(embed_dim)
         self.layernorm2 = nn.LayerNorm(embed_dim)
