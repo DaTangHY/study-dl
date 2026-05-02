@@ -3,7 +3,7 @@ from glob import glob
 from sklearn.preprocessing import StandardScaler
 import numpy as np
 from tqdm import tqdm
-from transformers import BertTokenizer, BertModel
+from transformers import BertTokenizer, BertModel, RobertaTokenizer, RobertaModel
 import os
 import torch
 
@@ -17,12 +17,12 @@ print('工作目录: ', os.getcwd())
 
 
 def main():
-    model_name = '/home/shidh/.cache/huggingface/hub/models--google-bert--bert-base-uncased/snapshots/86b5e0934494bd15c9632b12f734a8a67f723594'
-    tokenizer = BertTokenizer.from_pretrained(model_name)
-    model = BertModel.from_pretrained(model_name)
+    model_name = '/home/shidh/huggingface/roberta-base'
+    tokenizer = RobertaTokenizer.from_pretrained(model_name)
+    model = RobertaModel.from_pretrained(model_name)
     model.to(device)
 
-    print("BERT Model Loaded.")
+    print("RoBERTa Model Loaded.")
 
     data_list = sorted(glob("./whisper/data/embed_text/*"), key=lambda x: int(x.split("/")[-1].split("_")[0]))
     for i in tqdm(data_list):
@@ -47,13 +47,15 @@ def main():
                 continue
 
             answer = df.iloc[i + 1]["text"]
-            encoded_input = tokenizer(answer, return_tensors='pt', truncation=True)
+            encoded_input = tokenizer(answer, return_tensors='pt', truncation=True, max_length=512)
             # 将输入数据移动到 GPU
             encoded_input = {k: v.to(device) for k, v in encoded_input.items()}
             with torch.no_grad():
                 outputs = model(**encoded_input)
-                cls_token = outputs.pooler_output.cpu().numpy().ravel()
-                np.save(f"./whisper/feature_extraction/text/{id}/{q_id}_bert.npy", cls_token)
+                # cls_token = outputs.pooler_output.cpu().numpy().ravel()
+                # np.save(f"./whisper/feature_extraction/text/{id}/{q_id}_bert.npy", cls_token)
+                features = outputs.last_hidden_state[:, 0, :].cpu().numpy().ravel()
+                np.save(f"./whisper/feature_extraction/text/{id}/{q_id}_roberta.npy", features)
 
         # except Exception as e:
         #     print(f"处理{id}_P.csv时发生异常", e)
