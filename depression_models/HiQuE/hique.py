@@ -66,7 +66,7 @@ def get_features(daic_df, is_train):
         # Text
         t_feat = []
         for i in range(MAX_SEQ_LEN):
-            path = f"./whisper/feature_extraction/text/{name}/{i}_bert.npy"
+            path = f"./whisper/feature_extraction/text/{name}/{i}_roberta.npy"
             if os.path.exists(path):
                 t_feat.append(np.load(path))
             else:
@@ -202,6 +202,15 @@ def main(options):
 
     def create_loader(df, is_train):
         a, v, t, y, _, _ = get_features(df, is_train)
+        # 将第二维打乱顺序
+        # a_idx = torch.randperm(85)
+        # v_idx = torch.randperm(85)
+        # t_idx = torch.randperm(85)
+        # avt_idx = torch.randperm(85)
+        # a = a[:, avt_idx, :]
+        # v = v[:, avt_idx, :]
+        # t = t[:, avt_idx, :]
+
         dataset = TensorDataset(torch.from_numpy(a), torch.from_numpy(v), torch.from_numpy(t), torch.from_numpy(y))
         if is_train:
             return DataLoader(dataset, batch_size=options.batch_size, shuffle=True), (a, v, t, y)
