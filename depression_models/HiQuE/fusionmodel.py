@@ -324,7 +324,7 @@ class HIQUEMoldel(nn.Module):
     对应原代码中的 hique 函数逻辑
     """
 
-    def __init__(self, max_seq_len, dropout=0.5):
+    def __init__(self, max_seq_len, num_hid=4, dropout=0.5):
         super().__init__()
         # Embeddings
         self.audio_emb = nn.Sequential(FeatureEmbedding(88, 4), PositionEmbedding(max_seq_len, 4))
@@ -340,6 +340,14 @@ class HIQUEMoldel(nn.Module):
         self.cross_av = CrossTransformerBlock(4, 1, 4)
         self.cross_at = CrossTransformerBlock(4, 1, 4)
         self.cross_vt = CrossTransformerBlock(4, 1, 4)
+
+        # 输入是三个分支拼接后的维度 (num_hid*2 * 3)，输出是3个权值
+        self.weight_generator = nn.Sequential(
+            nn.Linear(num_hid * 2 * 3, 32),
+            nn.ReLU(),
+            nn.Linear(32, 3),
+            nn.Softmax(dim=-1)  # 保证每个样本的三个权重相加为1
+        )
 
         self.dropout = nn.Dropout(dropout)
         # concat(av, at, vt) -> 8+8+8 = 24 dims
@@ -361,13 +369,24 @@ class HIQUEMoldel(nn.Module):
         x_at = self.cross_at(a, t).mean(dim=1)
         x_vt = self.cross_vt(v, t).mean(dim=1)
 
+        combined = torch.cat([x_av, x_at, x_vt], dim=-1)
+        # ====================== 【计算样本级权重】 ======================
+        # weights shape: (batch_size, 3)
+        weights = self.weight_generator(combined)
+        # 将权重分配给对应的样本分支 (利用广播机制)
+        # weights[:, 0:1] 取出的是 (batch_size, 1)
+        x_av_weighted = x_av * weights[:, 0:1]
+        x_at_weighted = x_at * weights[:, 1:2]
+        x_vt_weighted = x_vt * weights[:, 2:3]
+        # ==============================================================
+
         # 4. Final Output
-        x = torch.cat([x_av, x_at, x_vt], dim=1)
+        x = torch.cat([x_av_weighted, x_at_weighted, x_vt_weighted], dim=-1)
         # paper中采用加和方式
         # x = x_av + x_at + x_vt
         x = self.dropout(x)
         logits = self.classifier(x)
-        return logits, x
+        return logits, x, weights
 
 
 # --- 辅助函数 ---

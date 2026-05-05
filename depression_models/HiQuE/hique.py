@@ -266,7 +266,7 @@ def main(options):
             a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
 
             optimizer.zero_grad()
-            outputs, _ = model(a, v, t)
+            outputs, *_ = model(a, v, t)
             loss = criterion(outputs, y)
             loss.backward()
             optimizer.step()
@@ -291,7 +291,7 @@ def main(options):
         with torch.no_grad():
             for a, v, t, y in val_loader:
                 a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
-                outputs, _ = model(a, v, t)
+                outputs, *_ = model(a, v, t)
                 val_loss += criterion(outputs, y).item()
                 val_acc += (outputs.argmax(1) == y).type(torch.float).mean().item()
 
@@ -339,7 +339,7 @@ def main(options):
     with torch.no_grad():
         a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
         raw_features = torch.cat((a_test.mean(dim=1), v_test.mean(dim=1), t_test.mean(dim=1)), dim=1).cpu().numpy()
-        preds_proba, fused = model(a_test, v_test, t_test)
+        preds_proba, fused, weights = model(a_test, v_test, t_test)
         preds_proba = preds_proba.cpu().numpy()
         latent_features = fused.cpu().numpy()
         y_pred = np.argmax(preds_proba, axis=1)
@@ -360,6 +360,8 @@ def main(options):
 
     # 保存t-SNE
     plot_tsne(raw_features, latent_features, labels, f"./result/figure/tsne/{exp_name}_tsne.png")
+    weights = weights.cpu().numpy()
+    plot_modality_weights_stacked(weights, range(1, weights.shape[0] + 1), f"./result/figure/sbc/{exp_name}_sbc.png")
 
 
 def plot_tsne(raw_features, latent_features, labels, path):
@@ -378,6 +380,51 @@ def plot_tsne(raw_features, latent_features, labels, path):
     plt.subplot(1, 2, 2)
     sns.scatterplot(x=embedded_latent[:, 0], y=embedded_latent[:, 1], hue=plot_labels, palette='viridis')
     plt.title("After Cross-Attention Fusion")
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    plt.savefig(path)
+    plt.close()
+
+
+def plot_modality_weights_stacked(all_weights, participant_ids, path):
+    """
+    all_weights: numpy array, 形状为 (N, 3), 对应 [AV, AT, VT]
+    participant_ids: 列表或数组, 对应每个样本的被试编号 (Participant_ID)
+    """
+    # 转换为 DataFrame 方便操作
+    df = pd.DataFrame(all_weights, columns=['Audio-Visual (AV)', 'Audio-Text (AT)', 'Visual-Text (VT)'])
+    df['ID'] = [str(i) for i in participant_ids]  # 转为字符串防止绘图当成连续数值
+
+    # 绘图设置
+    plt.figure(figsize=(20, 8))
+
+    # 获取索引
+    indices = np.arange(len(df))
+    width = 0.7  # 柱子宽度
+
+    # 依次向上堆叠
+    # 第一层：AV
+    plt.bar(indices, df['Audio-Visual (AV)'], width, label='AV Fusion', color='#3498db', edgecolor='white')
+
+    # 第二层：AT (底座是 AV)
+    plt.bar(indices, df['Audio-Text (AT)'], width, bottom=df['Audio-Visual (AV)'],
+            label='AT Fusion', color='#e74c3c', edgecolor='white')
+
+    # 第三层：VT (底座是 AV + AT)
+    plt.bar(indices, df['Visual-Text (VT)'], width, bottom=df['Audio-Visual (AV)'] + df['Audio-Text (AT)'],
+            label='VT Fusion', color='#2ecc71', edgecolor='white')
+
+    # 装饰图表
+    plt.title('Modality Weight Distribution per Participant', fontsize=16)
+    plt.xlabel('Participant ID', fontsize=12)
+    plt.ylabel('Weight Proportion (Total = 1.0)', fontsize=12)
+
+    # 设置横轴标签，旋转 90 度防止重叠
+    plt.xticks(indices, df['ID'], rotation=90, fontsize=8)
+
+    # 将图例放在外面
+    plt.legend(loc='upper left', bbox_to_anchor=(1, 1))
 
     plt.tight_layout()
     os.makedirs(os.path.dirname(path), exist_ok=True)
