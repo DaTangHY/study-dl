@@ -8,6 +8,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from sklearn.manifold import TSNE
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, TensorDataset
 from tqdm import tqdm
@@ -265,7 +266,7 @@ def main(options):
             a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
 
             optimizer.zero_grad()
-            outputs = model(a, v, t)
+            outputs, _ = model(a, v, t)
             loss = criterion(outputs, y)
             loss.backward()
             optimizer.step()
@@ -290,7 +291,7 @@ def main(options):
         with torch.no_grad():
             for a, v, t, y in val_loader:
                 a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
-                outputs = model(a, v, t)
+                outputs, _ = model(a, v, t)
                 val_loss += criterion(outputs, y).item()
                 val_acc += (outputs.argmax(1) == y).type(torch.float).mean().item()
 
@@ -337,9 +338,13 @@ def main(options):
 
     with torch.no_grad():
         a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
-        preds_proba = model(a_test, v_test, t_test).cpu().numpy()
+        raw_features = torch.cat((a_test.mean(dim=1), v_test.mean(dim=1), t_test.mean(dim=1)), dim=1).cpu().numpy()
+        preds_proba, fused = model(a_test, v_test, t_test)
+        preds_proba = preds_proba.cpu().numpy()
+        latent_features = fused.cpu().numpy()
         y_pred = np.argmax(preds_proba, axis=1)
         y_true = y_test.cpu().numpy()
+        labels = y_true
 
     # 保存结果
     os.makedirs("./result/softmax", exist_ok=True)
@@ -352,6 +357,32 @@ def main(options):
     print(classification_report(y_true, y_pred, zero_division=0))
     draw_confusion_matrix(y_true, y_pred, f"./result/figure/cm/{exp_name}_cm.png", "A+V+T", ["Normal", "Depression"])
     class_report_save(y_pred, y_true, exp_name)
+
+    # 保存t-SNE
+    plot_tsne(raw_features, latent_features, labels, f"./result/figure/tsne/{exp_name}_tsne.png")
+
+
+def plot_tsne(raw_features, latent_features, labels, path):
+    tsne = TSNE(n_components=2, random_state=42)
+    embedded_raw = tsne.fit_transform(raw_features)  # 原始特征
+    embedded_latent = tsne.fit_transform(latent_features)  # 融合后特征
+
+    label_names = {0: "no-depressed", 1: "depressed"}
+    plot_labels = [label_names[label] for label in labels]
+
+    plt.figure(figsize=(14, 6))
+    plt.subplot(1, 2, 1)
+    sns.scatterplot(x=embedded_raw[:, 0], y=embedded_raw[:, 1], hue=plot_labels, palette='viridis')
+    plt.title("Original Concatenated Features")
+
+    plt.subplot(1, 2, 2)
+    sns.scatterplot(x=embedded_latent[:, 0], y=embedded_latent[:, 1], hue=plot_labels, palette='viridis')
+    plt.title("After Cross-Attention Fusion")
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    plt.savefig(path)
+    plt.close()
 
 
 if __name__ == "__main__":

@@ -367,7 +367,7 @@ class HIQUEMoldel(nn.Module):
         # x = x_av + x_at + x_vt
         x = self.dropout(x)
         logits = self.classifier(x)
-        return logits
+        return logits, x
 
 
 # --- 辅助函数 ---
