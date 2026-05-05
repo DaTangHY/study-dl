@@ -88,13 +88,15 @@ class CrossTransformerBlock(nn.Module):
         m2, _ = self.att2(inputs2, inputs1, inputs1)
         m2 = self.layernorm1(inputs2 + m2)
 
-        # Fusion
+        # paper中仅采用拼接
         attn_output = torch.cat([m1, m2], dim=2)
         out, _ = self.att_fusion(attn_output, attn_output, attn_output)
         out = self.layernorm2(out + attn_output)
 
         ffn_output = self.ffn(out)
         return self.layernorm3(out + ffn_output)
+        # ffn_output = self.ffn(attn_output)
+        # return self.layernorm3(attn_output + ffn_output)
 
 
 # --- 单模态模型 (Unimodal Models) ---
@@ -148,6 +150,173 @@ def text_model(MAX_SEQ_LEN, lr=2e-4, dropout=0.5):
     return UnimodalModel(input_dim=768, max_seq_len=MAX_SEQ_LEN, embed_dim=8, dropout=dropout)
 
 
+# --- 双模态模型 (Bimodal Models) ---
+
+class Bimodal_AV(nn.Module):
+    def __init__(self, max_seq_len, audio_dim=88, video_dim=272, embed_dim=4, dropout=0.5):
+        super().__init__()
+        # 1. 嵌入层
+        self.audio_emb = nn.Sequential(FeatureEmbedding(audio_dim, embed_dim),
+                                       PositionEmbedding(max_seq_len, embed_dim))
+        self.video_emb = nn.Sequential(FeatureEmbedding(video_dim, embed_dim),
+                                       PositionEmbedding(max_seq_len, embed_dim))
+
+        # 2. 问句感知模块 (模态内 Transformer)
+        self.audio_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+        self.video_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+
+        # 3. 跨模态交互 (仅 A-V)
+        self.cross_av = CrossTransformerBlock(embed_dim, 1, embed_dim)
+
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(embed_dim * 2, 2)  # CrossBlock输出为embed_dim*2
+
+    def forward(self, audio, video):
+        a = self.audio_emb(audio)
+        v = self.video_emb(video)
+        for block in self.audio_trans: a, _ = block(a)
+        for block in self.video_trans: v, _ = block(v)
+
+        # 跨模态融合与 GAP
+        x_av = self.cross_av(a, v).mean(dim=1)
+        return self.classifier(self.dropout(x_av))
+
+
+class Bimodal_AT(nn.Module):
+    def __init__(self, max_seq_len, audio_dim=88, text_dim=768, embed_dim=4, dropout=0.5):
+        super().__init__()
+        # 1. 嵌入层
+        self.audio_emb = nn.Sequential(FeatureEmbedding(audio_dim, embed_dim),
+                                       PositionEmbedding(max_seq_len, embed_dim))
+        self.text_emb = nn.Sequential(FeatureEmbedding(text_dim, embed_dim), PositionEmbedding(max_seq_len, embed_dim))
+
+        # 2. 问句感知模块
+        self.audio_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+        self.text_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+
+        # 3. 跨模态交互 (仅 A-T)
+        self.cross_at = CrossTransformerBlock(embed_dim, 1, embed_dim)
+
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(embed_dim * 2, 2)
+
+    def forward(self, audio, text):
+        a = self.audio_emb(audio)
+        t = self.text_emb(text)
+        for block in self.audio_trans: a, _ = block(a)
+        for block in self.text_trans:  t, _ = block(t)
+
+        x_at = self.cross_at(a, t).mean(dim=1)
+        return self.classifier(self.dropout(x_at))
+
+
+class Bimodal_VT(nn.Module):
+    def __init__(self, max_seq_len, video_dim=272, text_dim=768, embed_dim=4, dropout=0.5):
+        super().__init__()
+        # 1. 嵌入层
+        self.video_emb = nn.Sequential(FeatureEmbedding(video_dim, embed_dim),
+                                       PositionEmbedding(max_seq_len, embed_dim))
+        self.text_emb = nn.Sequential(FeatureEmbedding(text_dim, embed_dim), PositionEmbedding(max_seq_len, embed_dim))
+
+        # 2. 问句感知模块
+        self.video_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+        self.text_trans = nn.ModuleList([TransformerBlock(embed_dim, 1, embed_dim) for _ in range(2)])
+
+        # 3. 跨模态交互 (仅 V-T)
+        self.cross_vt = CrossTransformerBlock(embed_dim, 1, embed_dim)
+
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(embed_dim * 2, 2)
+
+    def forward(self, video, text):
+        v = self.video_emb(video)
+        t = self.text_emb(text)
+        for block in self.video_trans: v, _ = block(v)
+        for block in self.text_trans:  t, _ = block(t)
+
+        x_vt = self.cross_vt(v, t).mean(dim=1)
+        return self.classifier(self.dropout(x_vt))
+
+# --- baseline ---
+
+
+class BiLSTMFusion(nn.Module):
+    def __init__(self, max_seq_len, x1_dim=88, x2_dim=272, hidden_dim=32, dropout=0.5):
+        super(BiLSTMFusion, self).__init__()
+        # PyTorch 中 Bidirectional LSTM 输出维度是 hidden_dim * 2
+        self.lstm1 = nn.LSTM(x1_dim, hidden_dim, batch_first=True, bidirectional=True)
+        self.lstm2 = nn.LSTM(x2_dim, hidden_dim, batch_first=True, bidirectional=True)
+
+        # concat(x1, x2) 后的维度：(8*2) + (8*2) = 32
+        self.dropout = nn.Dropout(dropout)
+        self.classifier = nn.Linear(hidden_dim * 4, 2)
+
+    def forward(self, x1, x2):
+        # x shape: (batch, seq_len, feat_dim)
+        # LSTM 返回: (output, (h_n, c_n))
+        # h_n shape: (num_layers * num_directions, batch, hidden_size)
+        _, (h1, _) = self.lstm1(x1)
+        _, (h2, _) = self.lstm2(x2)
+
+        # 提取双向的最后隐藏状态并拼接
+        # h1[0] 是正向最后状态, h1[1] 是反向最后状态
+        x1_out = torch.cat([h1[0], h1[1]], dim=1)
+        x2_out = torch.cat([h2[0], h2[1]], dim=1)
+
+        # 融合与分类
+        x = torch.cat([x1_out, x2_out], dim=1)
+        x = self.dropout(x)
+        logits = self.classifier(x)
+        return logits
+
+
+class Conv1dFusion(nn.Module):
+    def __init__(self, max_seq_len, x1_dim=88, x2_dim=272, num_filters=8, dropout=0.5):
+        super(Conv1dFusion, self).__init__()
+
+        # X1 卷积路径
+        self.conv1_x1 = nn.Conv1d(x1_dim, num_filters, kernel_size=2, stride=2)
+        self.conv2_x1 = nn.Conv1d(num_filters, num_filters, kernel_size=3, stride=2)
+
+        # X2 卷积路径
+        self.conv1_x2 = nn.Conv1d(x2_dim, num_filters, kernel_size=2, stride=2)
+        self.conv2_x2 = nn.Conv1d(num_filters, num_filters, kernel_size=3, stride=2)
+
+        # 计算 Flatten 后的维度
+        # 在 Keras 中 Conv1D 的维度计算较为复杂，以下为模拟计算或动态获取
+        # 假设输入长度经过两次卷积后的剩余长度为 L_out
+        self.dropout = nn.Dropout(dropout)
+
+        # 占位分类器，将在第一次 forward 时通过输入推断维度或根据 MAX_SEQ_LEN 预计算
+        self.classifier = None
+        self.num_filters = num_filters
+
+    def _get_conv_output(self, x1, x2):
+        # 转换维度: (B, S, F) -> (B, F, S)
+        x1 = x1.transpose(1, 2)
+        x2 = x2.transpose(1, 2)
+
+        x1 = torch.relu(self.conv1_x1(x1))
+        x1 = torch.relu(self.conv2_x1(x1))
+
+        x2 = torch.relu(self.conv1_x2(x2))
+        x2 = torch.relu(self.conv2_x2(x2))
+
+        # Flatten: (B, F, S_new) -> (B, F * S_new)
+        x1 = torch.flatten(x1, 1)
+        x2 = torch.flatten(x2, 1)
+        return torch.cat([x1, x2], dim=1)
+
+    def forward(self, x1, x2):
+        combined = self._get_conv_output(x1, x2)
+
+        # 动态初始化分类层（适配 PyTorch 风格）
+        if self.classifier is None:
+            self.classifier = nn.Linear(combined.size(1), 2).to(combined.device)
+
+        x = self.dropout(combined)
+        return self.classifier(x)
+
 # --- 核心模型 (HIQUE) ---
 
 class HIQUEMoldel(nn.Module):
@@ -194,6 +363,8 @@ class HIQUEMoldel(nn.Module):
 
         # 4. Final Output
         x = torch.cat([x_av, x_at, x_vt], dim=1)
+        # paper中采用加和方式
+        # x = x_av + x_at + x_vt
         x = self.dropout(x)
         logits = self.classifier(x)
         return logits

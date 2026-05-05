@@ -20,7 +20,7 @@ sys.path.append("/home/shidh/project/study-dl")
 from utils.plt_dynamic_saver import DynamicPlot
 
 # 导入上一环节生成的 PyTorch 模型类
-from fusionmodel import HIQUEMoldel, audio_model, text_model, visual_model
+from fusionmodel import HIQUEMoldel, audio_model, text_model, visual_model, Bimodal_AV, Bimodal_AT, Bimodal_VT, BiLSTMFusion, Conv1dFusion
 
 # 配置常量
 MAX_SEQ_LEN = 85
@@ -181,12 +181,18 @@ def draw_confusion_matrix(y_true, y_pred, path, title, classname):
     cm = confusion_matrix(y_true, y_pred)
     cm_norm = cm.astype('float') / cm.sum(axis=1)[:, np.newaxis]
     plt.figure(figsize=(5.5, 4))
-    sns.heatmap(pd.DataFrame(np.round(cm_norm, 2), index=classname, columns=classname), annot=True, cmap="Blues")
+    sns.heatmap(
+        pd.DataFrame(cm_norm, index=classname, columns=classname),  # 颜色用概率
+        annot=pd.DataFrame(cm, index=classname, columns=classname),# 数字用真实数量
+        fmt="d",
+        cmap="Blues"
+    )
     plt.title(title)
     plt.ylabel('True label')
     plt.xlabel('Predicted label')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     plt.savefig(path)
+    plt.close()
 
 
 def main(options):
