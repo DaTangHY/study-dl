@@ -266,7 +266,9 @@ def main(options):
             a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
 
             optimizer.zero_grad()
-            outputs, *_ = model(a, v, t)
+            outputs = model(a, v, t)
+            if type(outputs) == tuple:
+                outputs = outputs[0]
             loss = criterion(outputs, y)
             loss.backward()
             optimizer.step()
@@ -291,7 +293,9 @@ def main(options):
         with torch.no_grad():
             for a, v, t, y in val_loader:
                 a, v, t, y = a.to(device), v.to(device), t.to(device), y.to(device)
-                outputs, *_ = model(a, v, t)
+                outputs = model(a, v, t)
+                if type(outputs) == tuple:
+                    outputs = outputs[0]
                 val_loss += criterion(outputs, y).item()
                 val_acc += (outputs.argmax(1) == y).type(torch.float).mean().item()
 
@@ -337,14 +341,27 @@ def main(options):
     all_true = []
 
     with torch.no_grad():
-        a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
-        raw_features = torch.cat((a_test.mean(dim=1), v_test.mean(dim=1), t_test.mean(dim=1)), dim=1).cpu().numpy()
-        preds_proba, fused, weights = model(a_test, v_test, t_test)
-        preds_proba = preds_proba.cpu().numpy()
-        latent_features = fused.cpu().numpy()
-        y_pred = np.argmax(preds_proba, axis=1)
-        y_true = y_test.cpu().numpy()
-        labels = y_true
+        if isinstance(model, HIQUEMoldel):
+            a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
+            raw_features = torch.cat((a_test.mean(dim=1), v_test.mean(dim=1), t_test.mean(dim=1)), dim=1).cpu().numpy()
+            preds_proba, fused, weights = model(a_test, v_test, t_test)
+            preds_proba = preds_proba.cpu().numpy()
+            latent_features = fused.cpu().numpy()
+            y_pred = np.argmax(preds_proba, axis=1)
+            y_true = y_test.cpu().numpy()
+            labels = y_true
+
+            # 保存t-SNE
+            plot_tsne(raw_features, latent_features, labels, f"./result/figure/tsne/{exp_name}_tsne.png")
+
+            # 保存模态权重的堆叠柱状图
+            weights = weights.cpu().numpy()
+            plot_modality_weights_stacked(weights, range(1, weights.shape[0] + 1),f"./result/figure/sbc/{exp_name}_sbc.png")
+        else:
+            a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
+            preds_proba= model(a_test, v_test).cpu().numpy()
+            y_pred = np.argmax(preds_proba, axis=1)
+            y_true = y_test.cpu().numpy()
 
     # 保存结果
     os.makedirs("./result/softmax", exist_ok=True)
@@ -357,11 +374,6 @@ def main(options):
     print(classification_report(y_true, y_pred, zero_division=0))
     draw_confusion_matrix(y_true, y_pred, f"./result/figure/cm/{exp_name}_cm.png", "A+V+T", ["Normal", "Depression"])
     class_report_save(y_pred, y_true, exp_name)
-
-    # 保存t-SNE
-    plot_tsne(raw_features, latent_features, labels, f"./result/figure/tsne/{exp_name}_tsne.png")
-    weights = weights.cpu().numpy()
-    plot_modality_weights_stacked(weights, range(1, weights.shape[0] + 1), f"./result/figure/sbc/{exp_name}_sbc.png")
 
 
 def plot_tsne(raw_features, latent_features, labels, path):
