@@ -343,9 +343,9 @@ class HIQUEMoldel(nn.Module):
 
         # 输入是三个分支拼接后的维度 (num_hid*2 * 3)，输出是3个权值
         self.weight_generator = nn.Sequential(
-            nn.Linear(num_hid * 2 * 3, 32),
+            nn.Linear(num_hid * 2 * 3, 12),
             nn.ReLU(),
-            nn.Linear(32, 3),
+            nn.Linear(12, 3),
             nn.Softmax(dim=-1)  # 保证每个样本的三个权重相加为1
         )
 
