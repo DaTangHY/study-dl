@@ -1,1 +1,7 @@
 .idea
+
+#HiQuE
+depression_models/HiQuE/whisper
+depression_models/HiQuE/result
+depression_models/HiQuE/labels
+
