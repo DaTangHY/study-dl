@@ -4,10 +4,9 @@ import torch
 from sklearn.metrics import accuracy_score, confusion_matrix
 from torch import nn, optim
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, random_split
 
 from depression_models.IISFD.config import Config
-from depression_models.IISFD.daic_dataset import DAICDataset, create_weighted_sampler
+from depression_models.IISFD.daic_dataset import get_dataloader
 from depression_models.IISFD.model import IISFD_Model
 from depression_models.IISFD.model import IISFD_AlignmentModule
 
@@ -121,35 +120,7 @@ def calculate_all_losses(logits, recons, feats, inputs_H, labels, config):
 
 
 def main(config):
-
-    # --- 2. 数据准备 ---
-    # 实例化 Dataset
-    dataset = DAICDataset(config["max_L"])
-    total_len = len(dataset)
-    train_len = int(0.7 * total_len)
-    val_len = int(0.1 * total_len)
-    test_len = total_len - train_len - val_len
-
-    torch.manual_seed(42)
-    train_dataset, val_dataset, test_dataset = random_split(
-        dataset, [train_len, val_len, test_len]
-    )
-    print(f"训练集: {len(train_dataset)} | 验证集: {len(val_dataset)} | 测试集: {len(test_dataset)}")
-
-    train_labels = torch.tensor([data[-1] for data in train_dataset])
-    sampler = create_weighted_sampler(train_labels)
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=config['batch_size'],
-        sampler=sampler
-    )
-    val_loader = DataLoader(
-        val_dataset, batch_size=config['batch_size'], shuffle=False,
-    )
-    test_loader = DataLoader(
-        test_dataset, batch_size=config['batch_size'], shuffle=False,
-    )
-
+    train_loader, val_loader, test_loader = get_dataloader(config)
     # --- 3. 模型初始化 ---
     # 3.3 节的特征提取与对齐模块 (包含前文定义的 768, 88, 272 维度映射)
     aligner = IISFD_AlignmentModule(d=config['d_model'], max_L=config['max_L']).to(config['device'])

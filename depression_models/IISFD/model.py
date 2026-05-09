@@ -84,6 +84,7 @@ class MultiHeadAttention(nn.Module):
         self.w_k = nn.Linear(d_model, d_model)
         self.w_v = nn.Linear(d_model, d_model)
         self.fc = nn.Linear(d_model, d_model)
+        self.scale = d_model ** 0.5
 
     def forward(self, q_input, k_input, v_input):
         batch, seq_len, d_model = q_input.size()
@@ -144,16 +145,18 @@ class IISFD_Model(nn.Module):
         super(IISFD_Model, self).__init__()
 
         # 3.4 特征分解层 (MLP with Sigmoid)
+        def make_decomposer():
+            return nn.Sequential(
+                nn.LayerNorm(d),
+                nn.Linear(d, d),
+                nn.ReLU()
+            )
         # Modality-common Encoder (共享参数 theta_C)
-        self.common_mlp = nn.Sequential(
-            nn.LayerNorm(d),
-            nn.Linear(d, d),
-            nn.Sigmoid()
-        )
+        self.common_mlp = make_decomposer()
         # Modality-specific Encoders (独立参数 theta_S) [cite: 111, 114]
-        self.spec_a = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.Sigmoid())
-        self.spec_v = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.Sigmoid())
-        self.spec_t = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.Sigmoid())
+        self.spec_a = make_decomposer()
+        self.spec_v = make_decomposer()
+        self.spec_t = make_decomposer()
 
         # 3.5.2 MFM 层次化融合结构 [cite: 136, 139]
         self.cmf_av = CMFModule(d)  # 融合音频与视觉 (细粒度) [cite: 133, 135]

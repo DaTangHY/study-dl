@@ -3,7 +3,7 @@ from glob import glob
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import WeightedRandomSampler, Dataset
+from torch.utils.data import WeightedRandomSampler, Dataset, random_split, DataLoader
 from tqdm import tqdm
 
 
@@ -103,3 +103,34 @@ def create_weighted_sampler(labels):
 
     return sampler
 
+
+def get_dataloader(config):
+    # --- 2. 数据准备 ---
+    # 实例化 Dataset
+    dataset = DAICDataset(config['max_L'])
+    total_len = len(dataset)
+    train_len = int(0.7 * total_len)
+    val_len = int(0.1 * total_len)
+    test_len = total_len - train_len - val_len
+
+    torch.manual_seed(42)
+    train_dataset, val_dataset, test_dataset = random_split(
+        dataset, [train_len, val_len, test_len]
+    )
+    print(f"训练集: {len(train_dataset)} | 验证集: {len(val_dataset)} | 测试集: {len(test_dataset)}")
+
+    train_labels = torch.tensor([data[-1] for data in train_dataset])
+    sampler = create_weighted_sampler(train_labels)
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config['batch_size'],
+        sampler=sampler
+    )
+    val_loader = DataLoader(
+        val_dataset, batch_size=config['batch_size'], shuffle=False,
+    )
+    test_loader = DataLoader(
+        test_dataset, batch_size=config['batch_size'], shuffle=False,
+    )
+
+    return train_loader, val_loader, test_loader
