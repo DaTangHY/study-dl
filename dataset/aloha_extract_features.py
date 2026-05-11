@@ -1,0 +1,57 @@
+import os
+
+import pandas as pd
+import numpy as np
+from transformers import RobertaTokenizer, RobertaModel
+import torch
+
+device = torch.device("cuda:1" if torch.cuda.is_available() else "cpu")
+print("设备: ", device)
+
+print('工作目录: ', os.getcwd())
+
+
+def extract_text_features(sentences):
+    # sentences: 列表，包含受试者的N句话
+    model_name = '/home/shidh/huggingface/roberta-base'
+    tokenizer = RobertaTokenizer.from_pretrained(model_name)
+    model = RobertaModel.from_pretrained(model_name)
+    model.to(device)
+
+    print("RoBERTa Model Loaded.")
+
+    features = []
+    for sent in sentences:
+        inputs = tokenizer(sent, return_tensors="pt", truncation=True, max_length=128, padding='max_length')
+        inputs = {k: v.to(device) for k, v in inputs.items()}
+        with torch.no_grad():
+            outputs = model(**inputs)
+            # 提取 [CLS] 向量 (Batch=1, Seq, 768) -> (768,)
+            cls_feat = outputs.last_hidden_state[0, 0, :]
+            features.append(cls_feat)
+
+    return torch.stack(features)  # 返回 shape: (N, 768)
+
+
+def main():
+    df = pd.read_csv("/usr/data/shidh/aloha/aloha.csv")
+    sentences = []
+    id = ""
+    for _, row in df.iterrows():
+        if id == "":
+            id = row["id"]
+        if row["id"] == id:
+            sentences.append(row["text"])
+        else:
+            print(f"Participant {id} has {len(sentences)} segments.")
+            features_tensor = extract_text_features(sentences)
+            no = id.split('_')[-1]
+            np.save(f"/usr/data/shidh/aloha/text/{no}_roberta.npy", features_tensor.cpu().numpy())
+
+            # 复位
+            id = row["id"]
+            sentences = [row["text"]]
+
+
+if __name__ == '__main__':
+    main()
