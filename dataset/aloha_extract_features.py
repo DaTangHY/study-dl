@@ -33,8 +33,8 @@ def extract_text_features(sentences):
     return torch.stack(features)  # 返回 shape: (N, 768)
 
 
-def main():
-    df = pd.read_csv("/usr/data/shidh/aloha/aloha.csv")
+def main(labels_path, dir_pattern):
+    df = pd.read_csv(labels_path)
     sentences = []
     id = ""
     for _, row in df.iterrows():
@@ -46,7 +46,7 @@ def main():
             print(f"Participant {id} has {len(sentences)} segments.")
             features_tensor = extract_text_features(sentences)
             no = id.split('_')[-1]
-            np.save(f"/usr/data/shidh/aloha/text/{no}_roberta.npy", features_tensor.cpu().numpy())
+            np.save(dir_pattern + f"{no}_roberta.npy", features_tensor.cpu().numpy())
 
             # 复位
             id = row["id"]
@@ -54,4 +54,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main("/usr/data/shidh/aloha/aloha.csv", "/usr/data/shidh/aloha/text/")
