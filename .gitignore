@@ -4,4 +4,14 @@
 depression_models/HiQuE/whisper
 depression_models/HiQuE/result
 depression_models/HiQuE/labels
+depression_models/HiQuE/300_TRANSCRIPT_FINAL.csv
 
+#IISFD
+depression_models/IISFD/data
+
+# utils
+utils/data
+
+# BERT-Depression-Detection
+depression_models/BERT-Depression-Detection/bert_depression_model
+depression_models/BERT-Depression-Detection/depression_dataset_reddit_twitter.csv
