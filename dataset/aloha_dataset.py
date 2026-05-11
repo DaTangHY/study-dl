@@ -93,7 +93,7 @@ def mean_agg_collate_fn(batch):
     return res  # 返回 [8*88, 8*272, 8*768, 8]
 
 
-def get_dataloader(config, is_mean_agg=False):
+def aloha_dataloader(config, is_mean_agg=False):
     # --- 2. 数据准备 ---
     # 实例化 Dataset
     dataset = DAICDataset()
