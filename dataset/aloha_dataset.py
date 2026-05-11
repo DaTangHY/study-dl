@@ -22,9 +22,9 @@ def get_labels(labels_path, dir_pattern):
     return np.array(labels)
 
 
-def get_features(dir_pattern):
+def get_features(labels_path, dir_pattern):
     file_list = sorted(glob(dir_pattern), key=lambda x: int(x.split("/")[-1].split("_")[0]))
-    labels = get_labels("/usr/data/shidh/aloha/aloha.csv", "/usr/data/shidh/aloha/text/*")
+    labels = get_labels(labels_path, dir_pattern)
     batch = []
     lens = []
     for file in tqdm(file_list):
@@ -37,9 +37,9 @@ def get_features(dir_pattern):
 
 
 class DAICDataset(Dataset):
-    def __init__(self):
+    def __init__(self, labels_path, dir_pattern):
         # 每个样本包含: 'audio', 'visual', 'text_ids', 'label'
-        self.data, self.labels = get_features("/usr/data/shidh/aloha/text/*")
+        self.data, self.labels = get_features(labels_path, dir_pattern)
 
     def __len__(self):
         return len(self.data)
@@ -96,7 +96,7 @@ def mean_agg_collate_fn(batch):
 def aloha_dataloader(config, is_mean_agg=False):
     # --- 2. 数据准备 ---
     # 实例化 Dataset
-    dataset = DAICDataset()
+    dataset = DAICDataset("/usr/data/shidh/aloha/aloha.csv", "/usr/data/shidh/aloha/text/*")
     total_len = len(dataset)
     train_len = int(0.6 * total_len)
     val_len = int(0.2 * total_len)
@@ -144,7 +144,7 @@ if __name__ == '__main__':
         'batch_size': 8,
         'device': 'cuda:1' if torch.cuda.is_available() else 'cpu'
     }
-    train_loader, val_loader, test_loader = get_dataloader(config)
+    train_loader, val_loader, test_loader = aloha_dataloader(config)
     count0, count1 = 0, 0
     for batch in train_loader:
         x, labels = [b for b in batch]
