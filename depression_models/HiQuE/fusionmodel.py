@@ -241,30 +241,40 @@ class Bimodal_VT(nn.Module):
 
 
 class BiLSTMFusion(nn.Module):
-    def __init__(self, max_seq_len, x1_dim=88, x2_dim=272, hidden_dim=32, dropout=0.5):
+    def __init__(self, max_seq_len, x1_dim=88, x2_dim=272, x3_dim=768, hidden_dim=32, dropout=0.5):
         super(BiLSTMFusion, self).__init__()
         # PyTorch 中 Bidirectional LSTM 输出维度是 hidden_dim * 2
         self.lstm1 = nn.LSTM(x1_dim, hidden_dim, batch_first=True, bidirectional=True)
         self.lstm2 = nn.LSTM(x2_dim, hidden_dim, batch_first=True, bidirectional=True)
+        self.lstm3 = nn.LSTM(x3_dim, hidden_dim, batch_first=True, bidirectional=True)
 
-        # concat(x1, x2) 后的维度：(8*2) + (8*2) = 32
+        # 每个 BiLSTM 输出 2 * hidden_dim，三个模态拼接后为 6 * hidden_dim
+        combined_dim = hidden_dim * 2 * 3
+
         self.dropout = nn.Dropout(dropout)
-        self.classifier = nn.Linear(hidden_dim * 4, 2)
+        self.classifier = nn.Sequential(
+            nn.Linear(combined_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 2)
+        )
 
-    def forward(self, x1, x2):
+    def forward(self, x1, x2, x3):
         # x shape: (batch, seq_len, feat_dim)
         # LSTM 返回: (output, (h_n, c_n))
         # h_n shape: (num_layers * num_directions, batch, hidden_size)
         _, (h1, _) = self.lstm1(x1)
         _, (h2, _) = self.lstm2(x2)
+        _, (h3, _) = self.lstm3(x3)
 
         # 提取双向的最后隐藏状态并拼接
-        # h1[0] 是正向最后状态, h1[1] 是反向最后状态
+        # h[0] 是正向最后状态, h[1] 是反向最后状态
         x1_out = torch.cat([h1[0], h1[1]], dim=1)
         x2_out = torch.cat([h2[0], h2[1]], dim=1)
+        x3_out = torch.cat([h3[0], h3[1]], dim=1)
 
         # 融合与分类
-        x = torch.cat([x1_out, x2_out], dim=1)
+        x = torch.cat([x1_out, x2_out, x3_out], dim=1)
         x = self.dropout(x)
         logits = self.classifier(x)
         return logits
