@@ -4,7 +4,8 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
     confusion_matrix
 from torch.nn.utils.rnn import pack_padded_sequence
 
-from depression_models.IISFD.daic_dataset import get_dataloader
+from depression_models.IISFD.daic_dataset import daic_dataloader
+from dataset.aloha_dataset import aloha_dataloader
 
 
 class BiLSTMUnimodal(nn.Module):
@@ -240,7 +241,7 @@ def train_baseline(model, train_loader, val_loader, test_loader, config):
 # --- 调用示例 ---
 config = {
     'max_L': 85,
-    'lr': 1e-5,
+    'lr': 6e-4,
     'epochs': 50,  # 100 轮
     'batch_size': 8,
     'device': 'cuda:1' if torch.cuda.is_available() else 'cpu'
@@ -248,7 +249,8 @@ config = {
 
 # 实例化模型 (根据你之前的维度设定)
 baseline_model = BiLSTMMultimodalFusion(t_dim=768, a_dim=88, v_dim=272, hidden_dim=16, dropout=0.7)
+# baseline_model = BiLSTMUnimodal(input_dim=768, hidden_dim=16, dropout=0.7)
 
 # 开始训练
-train_loader, val_loader, test_loader = get_dataloader(config, is_mean_agg=False)
+train_loader, val_loader, test_loader = daic_dataloader(config, is_mean_agg=False)
 train_baseline(baseline_model, train_loader, val_loader, test_loader, config)
