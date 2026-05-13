@@ -244,9 +244,9 @@ class BiLSTMFusion(nn.Module):
     def __init__(self, max_seq_len, x1_dim=88, x2_dim=272, x3_dim=768, hidden_dim=32, dropout=0.5):
         super(BiLSTMFusion, self).__init__()
         # PyTorch 中 Bidirectional LSTM 输出维度是 hidden_dim * 2
-        self.lstm1 = nn.LSTM(x1_dim, hidden_dim, batch_first=True, bidirectional=True)
-        self.lstm2 = nn.LSTM(x2_dim, hidden_dim, batch_first=True, bidirectional=True)
-        self.lstm3 = nn.LSTM(x3_dim, hidden_dim, batch_first=True, bidirectional=True)
+        self.lstm1 = nn.LSTM(x1_dim, hidden_dim, num_layers=3, batch_first=True, bidirectional=True)
+        self.lstm2 = nn.LSTM(x2_dim, hidden_dim, num_layers=2, batch_first=True, bidirectional=True)
+        self.lstm3 = nn.LSTM(x3_dim, hidden_dim, num_layers=2, batch_first=True, bidirectional=True)
 
         # 每个 BiLSTM 输出 2 * hidden_dim，三个模态拼接后为 6 * hidden_dim
         combined_dim = hidden_dim * 2 * 3
