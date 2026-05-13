@@ -1,12 +1,12 @@
 import argparse
 
 import torch
-from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_score, recall_score, f1_score
 from torch import nn, optim
 import torch.nn.functional as F
 
 from depression_models.IISFD.config import Config
-from depression_models.IISFD.daic_dataset import get_dataloader
+from depression_models.IISFD.daic_dataset import daic_dataloader
 from depression_models.IISFD.model import IISFD_Model
 from depression_models.IISFD.model import IISFD_AlignmentModule
 
@@ -120,7 +120,7 @@ def calculate_all_losses(logits, recons, feats, inputs_H, labels, config):
 
 
 def main(config):
-    train_loader, val_loader, test_loader = get_dataloader(config)
+    train_loader, val_loader, test_loader = daic_dataloader(config)
     # --- 3. 模型初始化 ---
     # 3.3 节的特征提取与对齐模块 (包含前文定义的 768, 88, 272 维度映射)
     aligner = IISFD_AlignmentModule(d=config['d_model'], max_L=config['max_L']).to(config['device'])
@@ -137,25 +137,42 @@ def main(config):
 
     # --- 4. 训练循环 ---
     print("Start Training IISFD...")
-    best_acc = 0
+    best_macro_f1 = 0
     for epoch in range(config['epochs']):
-        # 这里需要稍微修改 train_iisfd 的调用方式，因为我们把对齐和核心模型分开了
-        train_acc, train_loss = run_epoch(aligner, model, train_loader, optimizer, config, is_train=True)
+        # 1. 训练阶段：接收 6 个返回值
+        train_loss, train_acc, train_pre, train_f1, train_recall, train_macro_f1 = run_epoch(
+            aligner, model, train_loader, optimizer, config, is_train=True
+        )
 
-        # 验证阶段
-        val_loss, val_acc = run_epoch(aligner, model, val_loader, None, config, is_train=False)
+        # 2. 验证阶段：接收 6 个返回值 (验证阶段 loss 通常为 0，除非你在 run_epoch 里也计算了 val_loss)
+        val_loss, val_acc, val_pre, val_f1, val_recall, val_macro_f1 = run_epoch(
+            aligner, model, val_loader, None, config, is_train=False
+        )
 
+        # 3. 打印日志 (包含更多维度，方便观察是否过拟合)
         print(f"Epoch {epoch + 1}/{config['epochs']} | "
-              f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | Val Acc: {val_acc:.4f}")
+              f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.4f} | Train Macro-F1: {train_macro_f1:.4f} | "
+              f"Val Acc: {val_acc:.4f} | Val Macro-F1: {val_macro_f1:.4f} | Val Precision: {val_pre:.4f}")
 
-        # 保存最佳模型
-        if val_acc > best_acc:
-            best_acc = val_acc
-            torch.save(model.state_dict(), 'best_iisfd_model.pth')
+        # 4. 保存最佳模型：以 Macro F1 为准
+        # 注意：初始化时请确保 best_macro_f1 = 0.0
+        if val_macro_f1 > best_macro_f1:
+            best_macro_f1 = val_macro_f1
+            # 建议同时保存对齐器和模型，因为它们是成对生效的
+            torch.save({
+                'model_state_dict': model.state_dict(),
+                'aligner_state_dict': aligner.state_dict(),
+                'config': config,
+                'macro_f1': val_macro_f1
+            }, 'best_iisfd_model.pth')
+            print(f"--- Best Model Saved (Macro-F1: {best_macro_f1:.4f}) ---")
 
-    # ===================== 测试集评估（极简版） =====================
-    # 加载最佳模型
-    model.load_state_dict(torch.load('best_iisfd_model.pth'))
+    # ===================== 测试集评估（增强版） =====================
+    # 加载最佳模型（适配之前保存的字典格式）
+    checkpoint = torch.load('best_iisfd_model.pth')
+    model.load_state_dict(checkpoint['model_state_dict'])
+    aligner.load_state_dict(checkpoint['aligner_state_dict'])
+
     aligner.eval()
     model.eval()
 
@@ -164,32 +181,44 @@ def main(config):
 
     with torch.no_grad():
         for batch in test_loader:
-            audio, visual, text, labels = batch
-            text = text.to(config['device'])
-            audio = audio.to(config['device'])
-            visual = visual.to(config['device'])
-            labels = labels.to(config['device'])
+            # 保持与 run_epoch 一致的解包顺序
+            xa_raw, xv_raw, xt_raw, labels, _ = [b.to(config['device']) for b in batch]
 
-            ht, ha, hv = aligner(text, audio, visual)
-            logits, _, _ = model(ht, ha, hv)
+            # 1. 映射
+            ht, ha, hv = aligner(xt_raw, xa_raw, xv_raw)
+
+            # 2. 预测
+            logits, _, _ = model(ha, hv, ht)
             pred = torch.argmax(logits, dim=1)
 
             preds_list.append(pred.cpu())
             labels_list.append(labels.cpu())
 
-    # 计算指标
+    # 合并结果
     y_pred = torch.cat(preds_list).numpy()
     y_true = torch.cat(labels_list).numpy()
 
+    # 计算所有指标
+    test_acc = accuracy_score(y_true, y_pred)
+    test_pre = precision_score(y_true, y_pred, average='weighted', zero_division=0)
+    test_recall = recall_score(y_true, y_pred, average='weighted', zero_division=0)
+    test_f1 = f1_score(y_true, y_pred, average='weighted', zero_division=0)
+    test_macro_f1 = f1_score(y_true, y_pred, average='macro', zero_division=0)
+
     print("\n===== 测试结果 =====")
-    print(f"测试准确率: {accuracy_score(y_true, y_pred):.4f}")
-    print("混淆矩阵:")
+    print(f"准确率 (Acc): {test_acc:.4f}")
+    print(f"精确率 (Pre): {test_pre:.4f}")
+    print(f"召回率 (Recall): {test_recall:.4f}")
+    print(f"F1 Score: {test_f1:.4f}")
+    print(f"Macro F1: {test_macro_f1:.4f}")
+
+    print("\n混淆矩阵:")
     print(confusion_matrix(y_true, y_pred))
 
 
 def run_epoch(aligner, model, loader, optimizer, config, is_train=True):
     """
-    对 train_iisfd 的进一步封装，支持训练和验证
+    对 train_iisfd 的进一步封装，支持训练和验证，并返回多维度指标
     """
     if is_train:
         model.train()
@@ -199,50 +228,50 @@ def run_epoch(aligner, model, loader, optimizer, config, is_train=True):
         aligner.eval()
 
     total_loss = 0
-    correct = 0
-    total_samples = 0
-
     device = config['device']
 
-    preds_list = []
-    labels_list = []
-    # 核心训练逻辑 (对应你之前问的 train_iisfd)
+    all_preds = []
+    all_labels = []
+
     for batch in loader:
-        xa_raw, xv_raw, xt_raw, labels = [b.to(device) for b in batch]
+        xa_raw, xv_raw, xt_raw, labels, _ = [b.to(device) for b in batch]
 
         # 1. 映射到统一维度 Hm
-        ht, ha, hv = aligner(xt_raw, xa_raw, xv_raw)
+        # 验证模式下通常也需要关闭梯度计算以节省显存
+        with torch.set_grad_enabled(is_train):
+            ht, ha, hv = aligner(xt_raw, xa_raw, xv_raw)
 
-        # 2. 进入核心模型 (特征分解、融合、预测)
-        if is_train:
-            # 这里的逻辑与之前给出的 train_iisfd 内部一致
+            # 2. 进入核心模型
             logits, recons, feats = model(ha, hv, ht)
 
-            # 计算三种 Loss 并反向传播 (代码见前一次回答)
-            loss = calculate_all_losses(logits, recons, feats, (ha, hv, ht), labels, config)
+            # 只有训练模式才计算 loss 和更新梯度
+            if is_train:
+                loss = calculate_all_losses(logits, recons, feats, (ha, hv, ht), labels, config)
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+                total_loss += loss.item()
 
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item()
-            pred = torch.argmax(logits, dim=1)
-            preds_list.append(pred.cpu())
-            labels_list.append(labels.cpu())
-        else:
-            with torch.no_grad():
-                logits, _, _ = model(ha, hv, ht)
-                # 计算准确率
-                preds = torch.argmax(logits, dim=1)
-                correct += (preds == labels).sum().item()
-                total_samples += labels.size(0)
+            # 统一收集预测结果和真实标签
+            preds = torch.argmax(logits, dim=1)
+            all_preds.append(preds.cpu())
+            all_labels.append(labels.cpu())
 
-    if is_train:
-        # 计算指标
-        y_pred = torch.cat(preds_list).numpy()
-        y_true = torch.cat(labels_list).numpy()
-        return accuracy_score(y_true, y_pred), total_loss / len(loader)
-    else:
-        return 0, correct / total_samples  # 返回验证集的 Acc
+    # 合并所有 batch 的结果
+    y_pred = torch.cat(all_preds).numpy()
+    y_true = torch.cat(all_labels).numpy()
+
+    # 计算各项指标
+    metrics = {
+        "loss": total_loss / len(loader) if is_train else 0.0,
+        "acc": accuracy_score(y_true, y_pred),
+        "pre": precision_score(y_true, y_pred, average='weighted', zero_division=0),
+        "recall": recall_score(y_true, y_pred, average='weighted', zero_division=0),
+        "f1": f1_score(y_true, y_pred, average='weighted', zero_division=0),
+        "macro_f1": f1_score(y_true, y_pred, average='macro', zero_division=0)
+    }
+
+    return metrics["loss"], metrics["acc"], metrics["pre"], metrics["f1"], metrics["recall"], metrics["macro_f1"]
 
 
 def parse_args():
