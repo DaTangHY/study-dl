@@ -246,7 +246,7 @@ def main(options):
     criterion = nn.CrossEntropyLoss()
 
     # 3. 训练循环
-    best_val_loss = float('inf')
+    best_val_weighted_f1 = 0.0
     history = {'loss': [], 'val_loss': [], 'accuracy': [], 'val_accuracy': []}
 
     # 绘制损失曲线
@@ -314,10 +314,11 @@ def main(options):
               f"Val Weighted F1: {val_weighted_f1:.4f}")
 
         # 保存最佳模型
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
+        if val_weighted_f1 > best_val_weighted_f1:
+            best_val_weighted_f1 = val_weighted_f1
             os.makedirs("./model", exist_ok=True)
             torch.save(model.state_dict(), f"./model/{exp_name}.pt")
+            print(f"--- Best Model Saved (Weighte-F1: {best_val_weighted_f1:.4f}) ---")
 
         # 更新损失曲线
         plotter.bulk_update({
@@ -359,7 +360,7 @@ def main(options):
             plot_modality_weights_stacked(weights, range(1, weights.shape[0] + 1),f"./result/figure/sbc/{exp_name}_sbc.png")
         else:
             a_test, v_test, t_test, y_test = [torch.from_numpy(x).to(device) for x in test_raw[:4]]
-            preds_proba= model(a_test, v_test).cpu().numpy()
+            preds_proba= model(a_test, v_test, t_test).cpu().numpy()
             y_pred = np.argmax(preds_proba, axis=1)
             y_true = y_test.cpu().numpy()
 
