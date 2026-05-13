@@ -4,6 +4,7 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
     confusion_matrix
 from torch.nn.utils.rnn import pack_padded_sequence
 
+from dataset.daicwoz_d_dataset import daicwoz_d_dataloader
 from depression_models.IISFD.daic_dataset import daic_dataloader
 from dataset.aloha_dataset import aloha_dataloader
 
@@ -241,7 +242,7 @@ def train_baseline(model, train_loader, val_loader, test_loader, config):
 # --- 调用示例 ---
 config = {
     'max_L': 85,
-    'lr': 6e-4,
+    'lr': 1e-4,
     'epochs': 50,  # 100 轮
     'batch_size': 8,
     'device': 'cuda:1' if torch.cuda.is_available() else 'cpu'
