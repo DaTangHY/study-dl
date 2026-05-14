@@ -4,7 +4,7 @@ import torch.nn.functional as F
 
 
 class IISFD_AlignmentModule(nn.Module):
-    def __init__(self, d=64, max_L=85):
+    def __init__(self, d=64, max_L=85, dropout=0.5):
         """
         d: 统一投影后的维度 (64)
         max_L: 统一填充后的时序步长
@@ -28,6 +28,8 @@ class IISFD_AlignmentModule(nn.Module):
         self.proj_t = nn.Conv1d(in_channels=self.orig_dims['text'], out_channels=d, kernel_size=1)
         self.proj_a = nn.Conv1d(in_channels=self.orig_dims['audio'], out_channels=d, kernel_size=3, padding=1)
         self.proj_v = nn.Conv1d(in_channels=self.orig_dims['visual'], out_channels=d, kernel_size=3, padding=1)
+
+        self.dropout = nn.Dropout(dropout)
 
     def pad_to_uniform(self, x, target_L):
         """
@@ -66,6 +68,8 @@ class IISFD_AlignmentModule(nn.Module):
         h_t = self.proj_t(h_t.transpose(1, 2)).transpose(1, 2)  # -> [Batch, max_L, 64]
         h_a = self.proj_a(h_a.transpose(1, 2)).transpose(1, 2)  # -> [Batch, max_L, 64]
         h_v = self.proj_v(h_v.transpose(1, 2)).transpose(1, 2)  # -> [Batch, max_L, 64]
+
+        h_t, h_a, h_v = self.dropout(h_t), self.dropout(h_a), self.dropout(h_v)
 
         return h_t, h_a, h_v
 
@@ -171,7 +175,7 @@ class CMFModule(nn.Module):
 
 # --- 3.4 Feature Decomposition & 3.6 Task ---
 class IISFD_Model(nn.Module):
-    def __init__(self, d=64):
+    def __init__(self, d=64, dropout=0.5):
         super(IISFD_Model, self).__init__()
 
         # 3.4 特征分解层 (MLP with Sigmoid)
@@ -205,6 +209,8 @@ class IISFD_Model(nn.Module):
             nn.Linear(d // 2, 2)  # [Non-depression, Depression]
         )
 
+        self.dropout = nn.Dropout(dropout)
+
     def forward(self, Ha, Hv, Ht):
         # --- 3.4 Decompose Feature Representation ---
         Ca, Cv, Ct = self.common_mlp(Ha), self.common_mlp(Hv), self.common_mlp(Ht)
@@ -227,7 +233,8 @@ class IISFD_Model(nn.Module):
 
         # --- 3.6.2 MDD Task ---
         # 池化 (通常取首位或均值) 并分类 [cite: 147, 149]
-        logits = self.classifier(M_final.mean(dim=1))
+        feat = self.dropout(M_final.mean(dim=1))
+        logits = self.classifier(feat)
 
         return logits, (Ua, Uv, Ut), (Ca, Cv, Ct, Sa, Sv, St)
 

@@ -103,7 +103,9 @@ def calculate_all_losses(logits, recons, feats, inputs_H, labels, config):
 
     # --- 1. 多模态预测损失 L_mulpre (Eq. 11) ---
     # 论文使用标准的交叉熵损失进行分类
-    l_mulpre = F.cross_entropy(logits, labels)
+    # l_mulpre = F.cross_entropy(logits, labels)
+    weights = torch.tensor([1.0, 1.5]).to(logits.device)
+    l_mulpre = F.cross_entropy(logits, labels, weight=weights)
 
     # --- 2. 单模态重构损失 L_unirec (Eq. 10) ---
     # 强制分解后的 Common 和 Specific 特征能够还原原始对齐特征 Hm
@@ -135,10 +137,10 @@ def main(config):
     train_loader, val_loader, test_loader = daic_dataloader(config)
     # --- 3. 模型初始化 ---
     # 3.3 节的特征提取与对齐模块 (包含前文定义的 768, 88, 272 维度映射)
-    aligner = IISFD_AlignmentModule(d=config['d_model'], max_L=config['max_L']).to(config['device'])
+    aligner = IISFD_AlignmentModule(d=config['d_model'], max_L=config['max_L'], dropout=config['dropout']).to(config['device'])
 
     # 3.4-3.6 节的核心 IISFD 模型
-    model = IISFD_Model(d=config['d_model']).to(config['device'])
+    model = IISFD_Model(d=config['d_model'], dropout=config['dropout']).to(config['device'])
 
     # 将两个模块的参数放入一个优化器
     optimizer = optim.Adam(
@@ -301,6 +303,7 @@ def parse_args():
     parser.add_argument('--k-prime', type=int, default=config.k_prime, help='k_prime 参数')
     parser.add_argument('--temperature', type=float, default=config.temperature, help='对比学习温度参数')
     parser.add_argument('--device', type=str, default=config.device, help='训练设备')
+    parser.add_argument('--dropout', type=str, default=config.dropout, help='dropout')
 
     args = parser.parse_args()
 
@@ -315,7 +318,8 @@ def parse_args():
         'beta': args.beta,
         'k_prime': args.k_prime,
         'temperature': args.temperature,
-        'device': args.device
+        'device': args.device,
+        'dropout': args.dropout
     }
 
     # 打印配置
