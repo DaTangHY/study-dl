@@ -102,41 +102,71 @@ class MultiHeadAttention(nn.Module):
         return self.fc(output)
 
 
-# --- 3.5.2 Cross-Modal Fusion Module (CMF) ---
-class CMFModule(nn.Module):
-    """
-    跨模态融合单元：包含 MTE (Cross-Modal) 和 MHSA (Temporal) [cite: 126, 132]
-    """
-
-    def __init__(self, d=64):
-        super(CMFModule, self).__init__()
-        # MTE 模块中的双向 CMA [cite: 129, 130]
-        self.mhcma_mn = MultiHeadAttention(d)
-        self.mhcma_nm = MultiHeadAttention(d)
-
-        # 时序依赖捕获 MHSA [cite: 127, 129]
-        self.mhsa = MultiHeadAttention(d)
-
-        self.ln = nn.LayerNorm(d)
+class MTEModule(nn.Module):
+    def __init__(self, d=256, n_heads=8):
+        super(MTEModule, self).__init__()
+        self.mhcma = MultiHeadAttention(d, n_heads) # 跨模态
+        self.mhsa = MultiHeadAttention(d, n_heads)  # 自注意力
         self.ffn = nn.Sequential(
-            nn.Linear(d, d * 4),
+            nn.Linear(d, d * 4),  # 先升维再降维沿用了Transformer中的操作
             nn.ReLU(),
             nn.Linear(d * 4, d)
         )
+        self.ln1 = nn.LayerNorm(d)
+        self.ln2 = nn.LayerNorm(d)
+        self.ln3 = nn.LayerNorm(d)
 
     def forward(self, Hm, Hn):
-        # 1. MHCMA (Cross-Modal Attention) [cite: 130, 132]
-        H_n_m = self.mhcma_nm(self.ln(Hm), self.ln(Hn), self.ln(Hn)) + Hm
-        H_m_n = self.mhcma_mn(self.ln(Hn), self.ln(Hm), self.ln(Hm)) + Hn
-
-        # 2. 特征融合 (Concatenation or Addition) [cite: 129]
-        # 注：原文 Eq.6 描述为融合后经过 MHSA
-        H_fused = H_n_m + H_m_n
-
-        # 3. MHSA & FFN [cite: 129, 132]
-        H_prime = self.mhsa(self.ln(H_fused), self.ln(H_fused), self.ln(H_fused)) + H_fused
-        out = self.ffn(self.ln(H_prime)) + H_prime
+        # Eq. 7: 跨模态交互 (Query来自m, Key/Value来自n)
+        h_prime = self.mhcma(self.ln1(Hm), self.ln1(Hn), self.ln1(Hn)) + Hm
+        # Eq. 7: 内部时序建模 (SA)
+        h_double_prime = self.mhsa(self.ln2(h_prime), self.ln2(h_prime), self.ln2(h_prime)) + h_prime
+        # Eq. 7: 前馈网络
+        out = self.ffn(self.ln3(h_double_prime)) + h_double_prime
         return out
+
+
+# --- 3.5.2 Cross-Modal Fusion Module (CMF) ---
+class CMFModule(nn.Module):
+    def __init__(self, d=256, n_heads=8):
+        super(CMFModule, self).__init__()
+        self.mte_nm = MTEModule(d, n_heads)
+        self.mte_mn = MTEModule(d, n_heads)
+
+        # --- 注意：这里的维度变为 2*d ---
+        d_fusion = 2 * d
+
+        # 后续所有组件都初始化为处理 2*d 维度
+        self.mhsa_fusion = MultiHeadAttention(d_fusion, n_heads)
+        self.ln_f1 = nn.LayerNorm(d_fusion)
+
+        self.ffn_fusion = nn.Sequential(
+            nn.Linear(d_fusion, d_fusion * 4),
+            nn.ReLU(),
+            nn.Linear(d_fusion * 4, d_fusion)
+        )
+        self.ln_f2 = nn.LayerNorm(d_fusion)
+        self.output_proj = nn.Linear(2 * d, d)  # 将输出压回 d
+
+    def forward(self, Hm, Hn):
+        h_n_to_m = self.mte_nm(Hm, Hn)  # [B, L, d]
+        h_m_to_n = self.mte_mn(Hn, Hm)  # [B, L, d]
+
+        # 1. 严格按照 Fig.2 执行拼接
+        h_fusion = torch.cat([h_n_to_m, h_m_to_n], dim=-1)  # [B, L, 2d]
+
+        # 2. 直接送入 LN 和 MHSA (Eq. 6)
+        # 此时 MHSA 内部的 Linear 层会自动处理 2d 维度的输入
+        # TODO 这里是否应该采用2d维度处理？
+        h_prime = self.mhsa_fusion(self.ln_f1(h_fusion),
+                                   self.ln_f1(h_fusion),
+                                   self.ln_f1(h_fusion)) + h_fusion
+
+        # 3. 最后通过 FFN
+        out = self.ffn_fusion(self.ln_f2(h_prime)) + h_prime
+
+        # 返回前压回 d，确保下一个 CMF 可以接收
+        return self.output_proj(out)
 
 
 # --- 3.4 Feature Decomposition & 3.6 Task ---

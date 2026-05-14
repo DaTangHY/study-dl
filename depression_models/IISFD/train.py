@@ -38,16 +38,28 @@ class IIS_ContrastiveLoss(nn.Module):
             # 正对：(Ci, Cj) 同一样本不同模态的公共特征
             # 负对：(Ci, Si) 同一样本相同模态的特定特征
             curr_intra = 0
-            for m in range(3):  # 模态 m
-                for n in range(3):  # 模态 n
+            # 1. 正对集合 P_intra: (Cm, Cn) m!=n [对应 Eq. 13]
+            # 共有 (a,v), (a,t), (t,v) 三组对称对，代码遍历 6 次（含交换顺序）
+            pos_sims = []
+            for m in range(3):
+                for n in range(3):
                     if m == n: continue
-                    # 计算余弦相似度
-                    pos_sim = torch.cosine_similarity(c_list[m][i:i + 1], c_list[n][i:i + 1]) / self.tau
-                    neg_sim = torch.cosine_similarity(c_list[m][i:i + 1], s_list[m][i:i + 1]) / self.tau
+                    sim = torch.cosine_similarity(c_list[m][i:i + 1], c_list[n][i:i + 1]) / self.tau
+                    pos_sims.append(torch.exp(sim))
 
-                    # InfoNCE 形式
-                    curr_intra += -torch.log(torch.exp(pos_sim) / (torch.exp(pos_sim) + torch.exp(neg_sim)))
-            loss_intra += curr_intra / 6.0  # 6个模态对组合
+            # 2. 负对集合 N_intra: (Cm, Sn) 任意 m, n [对应 Eq. 14]
+            # 【重要修改】：根据原文 Eq. 14，此处应包含 3x3=9 种组合
+            neg_sims_sum = 0
+            for m in range(3):  # 公共特征模态
+                for n in range(3):  # 特定特征模态
+                    sim = torch.cosine_similarity(c_list[m][i:i + 1], s_list[n][i:i + 1]) / self.tau
+                    neg_sims_sum += torch.exp(sim)
+
+            # 3. 计算本样本的 Intra Loss [对应 Eq. 12]
+            # 对 6 个正对分别计算 InfoNCE 损失并取均值
+            for p_exp in pos_sims:
+                curr_intra += -torch.log(p_exp / (p_exp + neg_sims_sum))
+            loss_intra += curr_intra / 6.0
 
             # --- 样本间对比 (Inter-sample, 含硬负采样) ---
             # 找到同类别中相似度最高的样本 (Nebor)
