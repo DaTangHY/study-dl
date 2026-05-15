@@ -211,32 +211,50 @@ class IISFD_Model(nn.Module):
 
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, Ha, Hv, Ht):
-        # --- 3.4 Decompose Feature Representation ---
-        Ca, Cv, Ct = self.common_mlp(Ha), self.common_mlp(Hv), self.common_mlp(Ht)
-        Sa, Sv, St = self.spec_a(Ha), self.spec_v(Hv), self.spec_t(Ht)
+    def forward(self, Ha, Hv, Ht, missing_modal=None, mode='multimodal'):
+        """
+        missing_modal: 可选 ['text', 'audio', 'visual']
+        """
+        if mode == 'multimodal':
+            # --- 模拟模态移除 ---
+            if missing_modal == 'text':
+                Ht = torch.zeros_like(Ht)
+            elif missing_modal == 'audio':
+                Ha = torch.zeros_like(Ha)
+            elif missing_modal == 'visual':
+                Hv = torch.zeros_like(Hv)
+            # --- 3.4 Decompose Feature Representation ---
+            Ca, Cv, Ct = self.common_mlp(Ha), self.common_mlp(Hv), self.common_mlp(Ht)
+            Sa, Sv, St = self.spec_a(Ha), self.spec_v(Hv), self.spec_t(Ht)
 
-        # --- 3.6.1 Unimodal Reconstruction (用于计算 Loss) ---
-        Ua = self.recon_a(torch.cat([Ca, Sa], dim=-1))
-        Uv = self.recon_v(torch.cat([Cv, Sv], dim=-1))
-        Ut = self.recon_t(torch.cat([Ct, St], dim=-1))
+            # --- 3.6.1 Unimodal Reconstruction (用于计算 Loss) ---
+            Ua = self.recon_a(torch.cat([Ca, Sa], dim=-1))
+            Uv = self.recon_v(torch.cat([Cv, Sv], dim=-1))
+            Ut = self.recon_t(torch.cat([Ct, St], dim=-1))
 
-        # --- 3.5.2 Multimodal Fusion Module (MFM) ---
-        # 1. 融合音视频特定特征 [cite: 135, 139]
-        S_av = self.cmf_av(Sa, Sv)
-        # 2. 加入文本特定特征 [cite: 136, 139]
-        S_avt = self.cmf_specific(S_av, St)
-        # 3. 拼接所有公共特征 [cite: 139]
-        C_avt = Ca + Cv + Ct  # 或原文符号表示的融合方式
-        # 4. Specific 与 Common 的最终交互 [cite: 139, 140]
-        M_final = self.cmf_final(S_avt, C_avt)
+            # --- 3.5.2 Multimodal Fusion Module (MFM) ---
+            # 1. 融合音视频特定特征 [cite: 135, 139]
+            S_av = self.cmf_av(Sa, Sv)
+            # 2. 加入文本特定特征 [cite: 136, 139]
+            S_avt = self.cmf_specific(S_av, St)
+            # 3. 拼接所有公共特征 [cite: 139]
+            C_avt = Ca + Cv + Ct  # 或原文符号表示的融合方式
+            # 4. Specific 与 Common 的最终交互 [cite: 139, 140]
+            M_final = self.cmf_final(S_avt, C_avt)
 
-        # --- 3.6.2 MDD Task ---
-        # 池化 (通常取首位或均值) 并分类 [cite: 147, 149]
-        feat = self.dropout(M_final.mean(dim=1))
-        logits = self.classifier(feat)
+            # --- 3.6.2 MDD Task ---
+            # 池化 (通常取首位或均值) 并分类 [cite: 147, 149]
+            feat = self.dropout(M_final.mean(dim=1))
+            logits = self.classifier(feat)
 
-        return logits, (Ua, Uv, Ut), (Ca, Cv, Ct, Sa, Sv, St)
+            return logits, (Ua, Uv, Ut), (Ca, Cv, Ct, Sa, Sv, St)
+        else:
+            # --- 单模态保留逻辑 ---
+            h_input = {'audio': Ha, 'visual': Hv, 'text': Ht}[mode]
+            feat_seq = self.common_mlp(h_input)
+            feat = feat_seq.mean(dim=1)  # [Batch, d]
+            logits = self.classifier(self.dropout(feat))
+            return logits, None, feat
 
 
 if __name__ == '__main__':

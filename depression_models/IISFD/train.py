@@ -84,7 +84,7 @@ class IIS_ContrastiveLoss(nn.Module):
         return (loss_intra + loss_inter) / batch_size
 
 
-def calculate_all_losses(logits, recons, feats, inputs_H, labels, config):
+def calculate_all_losses(logits, recons, feats, inputs_H, labels, config, mode='multimodal'):
     """
     实现论文 3.6 节定义的总损失函数 L = L_mulpre + alpha * L_unirec + beta * L_cl
 
@@ -101,11 +101,46 @@ def calculate_all_losses(logits, recons, feats, inputs_H, labels, config):
     beta = config.get('beta', 0.1)
     tau = config.get('temperature', 0.07)
 
-    # --- 1. 多模态预测损失 L_mulpre (Eq. 11) ---
+    # --- 1. 预测损失 L_mulpre (Eq. 11) ---
     # 论文使用标准的交叉熵损失进行分类
     # l_mulpre = F.cross_entropy(logits, labels)
     weights = torch.tensor([1.0, 1.5]).to(logits.device)
     l_mulpre = F.cross_entropy(logits, labels, weight=weights)
+
+    # 单模态只进行类间对比
+    if mode != 'multimodal':
+        l_inter = torch.tensor(0.0).to(logits.device)
+
+        if beta > 0:
+            # 计算样本间的相似度矩阵 [Batch, Batch]
+            feat_norm = F.normalize(feats, p=2, dim=1)
+            sim_matrix = torch.mm(feat_norm, feat_norm.t())
+
+            batch_size = labels.size(0)
+            tau = config.get('temperature', 0.07)
+            k_prime = config.get('k_prime', 2)
+
+            for i in range(batch_size):
+                # 找到同类样本 (Positive)
+                same_mask = (labels == labels[i]).float()
+                same_mask[i] = 0  # 排除自身
+
+                if same_mask.sum() > 0:
+                    # 样本间正对：取相似度最高的同类
+                    pos_idx = torch.argmax(sim_matrix[i] * same_mask)
+                    pos_sim = sim_matrix[i, pos_idx] / tau
+
+                    # 样本间负对：取相似度最高的 k_prime 个异类 (Hard Negatives)
+                    diff_mask = (labels != labels[i]).float()
+                    if diff_mask.sum() >= k_prime:
+                        neg_values, _ = torch.topk(sim_matrix[i] * diff_mask, k=k_prime)
+                        neg_sim_sum = torch.exp(neg_values / tau).sum()
+
+                        l_inter += -torch.log(torch.exp(pos_sim) / (torch.exp(pos_sim) + neg_sim_sum))
+
+            l_inter = l_inter / batch_size
+
+        return l_mulpre + beta * l_inter
 
     # --- 2. 单模态重构损失 L_unirec (Eq. 10) ---
     # 强制分解后的 Common 和 Specific 特征能够还原原始对齐特征 Hm
@@ -256,11 +291,11 @@ def run_epoch(aligner, model, loader, optimizer, config, is_train=True):
             ht, ha, hv = aligner(xt_raw, xa_raw, xv_raw)
 
             # 2. 进入核心模型
-            logits, recons, feats = model(ha, hv, ht)
+            logits, recons, feats = model(ha, hv, ht, missing_modal=config['missing_modal'], mode=config['mode'])
 
             # 只有训练模式才计算 loss 和更新梯度
             if is_train:
-                loss = calculate_all_losses(logits, recons, feats, (ha, hv, ht), labels, config)
+                loss = calculate_all_losses(logits, recons, feats, (ha, hv, ht), labels, config, mode=config['mode'])
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
@@ -304,6 +339,9 @@ def parse_args():
     parser.add_argument('--temperature', type=float, default=config.temperature, help='对比学习温度参数')
     parser.add_argument('--device', type=str, default=config.device, help='训练设备')
     parser.add_argument('--dropout', type=str, default=config.dropout, help='dropout')
+    parser.add_argument('--missing-modal', type=str, default=config.missing_modal,
+                        choices=['text', 'audio', 'visual'], help='消融实验：移除的模态'),
+    parser.add_argument('--mode', type=str, default=config.mode, help='单模态')
 
     args = parser.parse_args()
 
@@ -319,7 +357,9 @@ def parse_args():
         'k_prime': args.k_prime,
         'temperature': args.temperature,
         'device': args.device,
-        'dropout': args.dropout
+        'dropout': args.dropout,
+        'missing_modal': args.missing_modal,
+        'mode': args.mode,
     }
 
     # 打印配置
