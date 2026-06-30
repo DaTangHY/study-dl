@@ -1,9 +1,10 @@
+import functools
 import os
 import glob
 import pandas as pd
 import numpy as np
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler, random_split
 
 
 class CMDCDataset(Dataset):
@@ -193,18 +194,39 @@ class CMDCDataset(Dataset):
 
 
 # --- 【修改点三】大重构：在满足 question 级直传 4 个张量的同时，优雅向下兼容 subject 级 ---
-def cmdc_collate_fn(batch):
-    # 1. 优先判定：如果是被试级大样本（嵌套复合字典），维持您原文件中的字典打包原貌，直接返回
-    if 'questions' in batch[0]:
-        result = {
-            'subject_id': [sample['subject_id'] for sample in batch],
-            'label': torch.stack([sample['label'] for sample in batch]),
-            'questions': [sample['questions'] for sample in batch]
-        }
-        return result
+def cmdc_collate_fn(batch, max_L=12):
 
     # 2. 问题级模式下，执行严格的解构张量化逻辑：直接返回 a, v, t, labels 四个对齐张量
     labels_tensor = torch.stack([sample['label'] for sample in batch])
+    if 'questions' in batch[0]:
+        batch_size = len(batch)
+
+        # 初始化带时序轴的全零 3D 张量和 2D 掩码张量
+        audio_seq = torch.zeros(batch_size, max_L, 88)
+        video_seq = torch.zeros(batch_size, max_L, 768)
+        text_seq = torch.zeros(batch_size, max_L, 768)
+        mask_seq = torch.zeros(batch_size, max_L, dtype=torch.float32)
+
+        for b_idx, sample in enumerate(batch):
+            questions_dict = sample['questions']
+            for q_id, q_data in questions_dict.items():
+                # 从 "Q1" ~ "Q12" 中提取数字作为时序轴下标索引 (0 ~ 11)
+                q_idx = int(q_id.replace('Q', '').split('.')[0]) - 1
+                if q_idx >= max_L:
+                    continue  # 防御超出配置的最大长度
+
+                # 有效位置激活掩码
+                mask_seq[b_idx, q_idx] = 1.0
+
+                if 'audio' in q_data:
+                    audio_seq[b_idx, q_idx] = q_data['audio'].squeeze(0)
+                if 'video' in q_data:
+                    video_seq[b_idx, q_idx] = q_data['video']  # 已经是 (768,) 维
+                if 'text' in q_data:
+                    text_seq[b_idx, q_idx] = q_data['text'].squeeze(0)
+
+        # 被试级模式下：额外多返回一个时序 mask 张量，方便 Transformer/RNN 处理 Padding 区域
+        return audio_seq, video_seq, text_seq, labels_tensor, mask_seq
 
     # 文本分支打包：(1, 768) -> stack 变 (batch, 1, 768) -> squeeze(1) 变完美的 (batch, 768)
     text_tensor = torch.zeros(1)
@@ -224,6 +246,79 @@ def cmdc_collate_fn(batch):
 
     # 严格遵照您的指令顺序：音频张量、视觉张量、文本张量、标签张量
     return audio_tensor, video_tensor, text_tensor, labels_tensor
+
+
+def create_weighted_sampler(labels):
+    """仿照功能：根据标签分布动态创建权重采样器，平衡正负样本"""
+    class_counts = torch.bincount(labels)
+    class_weights = 1.0 / class_counts.float()
+    sample_weights = class_weights[labels]
+    sampler = WeightedRandomSampler(
+        weights=sample_weights,
+        num_samples=len(sample_weights),
+        replacement=True
+    )
+    return sampler
+
+
+def cmdc_dataloader(config, mode='question', max_L=12):
+    """
+    仿照 daic_dataloader 为 CMDCDataset 量身定制的全量切分 DataLoader 生成器
+
+    Args:
+        config (dict): 包含 'data_root', 'subject_info_path', 'batch_size', 'modal_types', 'mode' 的配置字典
+    """
+    # 1. 实例化 Dataset —— 采用刚刚扩展的【全量模式】，不传入 folds_config 和 fold
+    dataset = CMDCDataset(
+        data_root='/usr/data/zhanghb/CMDC_Dataset/data',
+        subject_info_path='/usr/data/zhanghb/CMDC_Dataset/SubjectInfo.xlsx',
+        folds_config=None,
+        fold=None,
+        mode=mode,
+        modal_types=['text', 'audio', 'video']
+    )
+
+    # 2. 依照 6:2:2 比例进行随机划分
+    total_len = len(dataset)
+    train_len = int(0.6 * total_len)
+    val_len = int(0.2 * total_len)
+    test_len = total_len - train_len - val_len
+
+    # 固定随机种子保证每次切分一致
+    torch.manual_seed(42)
+    train_dataset, val_dataset, test_dataset = random_split(
+        dataset, [train_len, val_len, test_len]
+    )
+    print(f"CMDC 数据集划分 -> 训练集: {len(train_dataset)} | 验证集: {len(val_dataset)} | 测试集: {len(test_dataset)}")
+
+    # 3. 提取训练集标签并创建不平衡样本采样器 (对齐仿照代码逻辑)
+    train_labels = torch.tensor([dataset.samples[i]['label'] for i in train_dataset.indices], dtype=torch.long)
+
+    sampler = create_weighted_sampler(train_labels)
+    custom_collate = functools.partial(cmdc_collate_fn, max_L=max_L)
+
+    # 4. 构建并绑定专属的 cmdc_collate_fn 以输出 a, v, t, labels 规整张量
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config['batch_size'],
+        # sampler=sampler,
+        collate_fn=custom_collate,
+        drop_last=True  # 保证训练集 batch 的稳定性
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=config['batch_size'],
+        shuffle=False,
+        collate_fn=custom_collate
+    )
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=config['batch_size'],
+        shuffle=False,
+        collate_fn=custom_collate
+    )
+
+    return train_loader, val_loader, test_loader
 
 
 # --- main函数测试区 ---
@@ -255,10 +350,10 @@ if __name__ == '__main__':
     # 【修改点四】调整主函数解构接收方式，完美匹配规整张量化流
     for a, v, t, y in loader_q:
         print(">> 问题级 4个核心张量完美解构并对齐打包成功:")
-        print("   音频特征张量 (a) 形状:", a.shape)        # 期待: (4, 88)
-        print("   视觉深度特征 (v) 形状:", v.shape)        # 期待: (4, 768)
-        print("   文本 BERT 向量 (t) 形状:", t.shape)      # 期待: (4, 768)
-        print("   标签分类张量 (labels) 形状:", y.shape)   # 期待: (4,)
+        print("   音频特征张量 (a) 形状:", a.shape)  # 期待: (4, 88)
+        print("   视觉深度特征 (v) 形状:", v.shape)  # 期待: (4, 768)
+        print("   文本 BERT 向量 (t) 形状:", t.shape)  # 期待: (4, 768)
+        print("   标签分类张量 (labels) 形状:", y.shape)  # 期待: (4,)
         break
 
     # ------------------ 测试 2: 被试级 (mode='subject') 双模态 ------------------
@@ -291,4 +386,49 @@ if __name__ == '__main__':
         print("   音频形状:", a.shape)
         print("   视觉形状:", v.shape)
         print("   文本形状:", t.shape)
+        break
+
+    # ------------------ 测试 4: 全新封装的 cmdc_dataloader 验证 ------------------
+    print("\n--- [测试四] 开始验证仿照封装的 cmdc_dataloader ---")
+    GLOBAL_CONFIG = {
+        'data_root': "/usr/data/zhanghb/CMDC_Dataset/data",
+        'subject_info_path': "/usr/data/zhanghb/CMDC_Dataset/SubjectInfo.xlsx",
+        'batch_size': 4,
+        'mode': 'question',
+        'modal_types': ['text', 'audio', 'video']
+    }
+
+    train_ld, val_ld, test_ld = cmdc_dataloader(GLOBAL_CONFIG)
+
+    # 尝试迭代一个批次验证完整前向数据流
+    for a, v, t, y in train_ld:
+        print(">> cmdc_dataloader 训练集 Batch 成功吐出:")
+        print("   音频输入 [batch, 88]:", a.shape)
+        print("   视觉输入 [batch, 768]:", v.shape)
+        print("   文本输入 [batch, 768]:", t.shape)
+        print("   标签输入 [batch]:", y.shape)
+        break
+
+    # ------------------ 【新增】测试 5: 被试级配置测试 ------------------
+    print("\n--- [测试五] 开始验证仿照封装的 cmdc_dataloader (被试级) ---")
+    CONFIG_S = {
+        'data_root': DATA_ROOT,
+        'subject_info_path': INFO_XLSX,
+        'batch_size': 4,  # 被试级样本少，batch_size 设小一点如 2 或 4
+        'mode': 'subject',  # 核心参数：切换为被试粒度
+        'modal_types': ['text', 'audio']  # 假设只测双模态
+    }
+    train_ld_s, val_ld_s, _ = cmdc_dataloader(CONFIG_S, mode='subject', max_L=12)
+
+    for a, v, t, y, mask in train_ld_s:
+        print(">> 被试级 3D 时序规整张量流完美切分并采样成功:")
+        print("   音频时序张量尺寸 [batch, max_len, 88] :", a.shape)  # 期待: (4, 12, 88)
+        print("   视觉时序张量尺寸 [batch, max_len, 768]:", v.shape)  # 期待: (4, 12, 768) (未勾选则为全零)
+        print("   文本时序张量尺寸 [batch, max_len, 768]:", t.shape)  # 期待: (4, 12, 768)
+        print("   被试分类标签尺寸 [batch]               :", y.shape)  # 期待: (4,)
+        print("   有效问题时序掩码 [batch, max_len]       :", mask.shape)  # 期待: (4, 12)
+
+        print("\n>> 抽样打印本 Batch 中第一个被试的有效题目填充 Mask 详情:")
+        print("  ", mask[0])
+        print("   (提示: 值为 1.0 的位置代表该被试真实回答了该题，0.0 为全零 Padding 区域)")
         break
